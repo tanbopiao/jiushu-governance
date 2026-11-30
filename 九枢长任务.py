@@ -42,7 +42,7 @@ from 九枢一期试点 import (mm, _canon, validate_task_def, adjudicate,      
 from 九枢二期编排 import run_isolated, ZhenwuFreezeError, IsolationBreachError, GOVERN_FIELDS
 from 玄圭试点 import XuanGuiKernel
 
-__version__ = "0.1.2"
+__version__ = "0.1.3"
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 RUNTIME_DIR = os.path.join(_HERE, "九枢执政")
@@ -318,9 +318,30 @@ def _worker(task_id, task):
 # ---------------------------------------------------------------------------
 # 派发 / 查询 / 续跑
 # ---------------------------------------------------------------------------
+# v0.1.3（H-1 修复）：任务文件白名单目录。任务文件只允许从白名单目录加载，
+# 默认 <JIUSHU_HOME>/tasks/，可用环境变量 JIUSHU_TASKS_DIR 覆盖。白名单外路径
+# 一律拒收，且拒收发生在任何模块执行之前（fail-closed）——杜绝 MCP 客户端可控
+# 路径在导入期执行任意代码（全仓评审 H-1：task_submit 任意文件导入执行）。
+TASKS_DIR = os.path.realpath(os.environ.get("JIUSHU_TASKS_DIR")
+                             or os.path.join(_HERE, "tasks"))
+
+
+def _in_tasks_whitelist(source):
+    if not isinstance(source, str) or not source:
+        return False
+    if not os.path.isfile(source):
+        return False
+    real = os.path.realpath(source)  # 符号链接按真实落点判，防白名单内软链外逃
+    return real == TASKS_DIR or real.startswith(TASKS_DIR + os.sep)
+
+
 def _load_task(source):
     if source == "prod":
         return _prod_task()
+    if not _in_tasks_whitelist(source):
+        raise PermissionError(
+            "任务文件须位于白名单目录 %s 内（v0.1.3 H-1 修复：拒绝任意路径导入执行）"
+            % TASKS_DIR)
     spec = importlib.util.spec_from_file_location("jiushu_long_task", source)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)

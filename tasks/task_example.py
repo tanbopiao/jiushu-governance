@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""长任务自定义任务示例：派发方式 python3 九枢长任务.py submit examples/task_example.py
+"""长任务自定义任务示例：派发方式 python3 九枢长任务.py submit tasks/task_example.py
 
 任务文件只需暴露一个 TASK 字典，字段契约见 九枢长任务.py 模块头注释。
+v0.1.3 起任务文件只允许从白名单目录 tasks/（或 JIUSHU_TASKS_DIR）加载。
 """
 
 

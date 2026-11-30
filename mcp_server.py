@@ -30,6 +30,9 @@
 
 安全边界：只暴露任务派发/查询/续跑与记忆机只读操作；
 不暴露任何删除、覆写台账或绕过闸口的写操作。
+任务文件加载收敛为白名单目录（v0.1.3 H-1 修复）：task_submit 的文件路径
+只允许 <JIUSHU_HOME>/tasks/（或 JIUSHU_TASKS_DIR 指定目录）下的文件，
+白名单外路径在任何模块执行之前即拒收，客户端可控路径不再触发导入期代码执行。
 """
 import json
 import os
@@ -43,7 +46,8 @@ if JIUSHU_HOME not in sys.path:
 os.chdir(JIUSHU_HOME)
 
 from 九枢长任务 import _selftest, status, submit, resume  # noqa: E402
-sys.path.insert(0, os.path.join(JIUSHU_HOME, "memory-machine"))
+# v0.1.3（I-3 卫生修复）：移除指向不存在 memory-machine/ 目录的死路径插入，
+# memory_machine 实际位于仓库根，由 JIUSHU_HOME 兜底导入。
 import memory_machine as mm                              # noqa: E402
 
 mcp = FastMCP("jiushu-governance")
@@ -65,7 +69,9 @@ def selftest() -> str:
 @mcp.tool()
 def task_submit(source: str = "prod") -> str:
     """异步派发一件长任务，立取任务号，工位子进程后台跑全链（七步闸口）。
-    source 取值：'prod'=内建生产件；或任务文件绝对路径（模块须定义 TASK）。"""
+    source 取值：'prod'=内建生产件；或任务文件路径——仅允许白名单目录
+    <JIUSHU_HOME>/tasks/（或 JIUSHU_TASKS_DIR）下的文件（v0.1.3 H-1 修复），
+    白名单外路径在模块执行前即拒收。"""
     task_id = submit(source)
     return json.dumps({"submitted": task_id}, ensure_ascii=False)
 

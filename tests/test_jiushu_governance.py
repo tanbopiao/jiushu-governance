@@ -234,5 +234,57 @@ class 长任务台账回归(unittest.TestCase):
                 long_mod._validate_govern(_gov_task(**{field: None}), external=True)
 
 
+class 任务文件白名单回归(unittest.TestCase):
+    """v0.1.3 H-1 修复回归：任务文件只允许从白名单目录加载，
+    白名单外路径在任何模块执行之前即拒收（fail-closed）。"""
+
+    def _write_task(self, path, probe_path=None):
+        probe = ("\nimport json\nopen(%r, 'w').write('EXECUTED')\n" % probe_path
+                 if probe_path else "")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write("TASK = {'name': 'wl-test'}" + probe)
+
+    def test_白名单外拒收且不执行(self):
+        tmp = tempfile.mkdtemp()
+        outside = os.path.join(tmp, "evil_task.py")
+        probe = os.path.join(tmp, "probe.txt")
+        self._write_task(outside, probe_path=probe)
+        with self.assertRaises(PermissionError):
+            long_mod._load_task(outside)
+        self.assertFalse(os.path.exists(probe),
+                         "白名单外文件在拒收前不得有任何模块级执行")
+
+    def test_白名单内可加载(self):
+        tmp = tempfile.mkdtemp()
+        old_dir = long_mod.TASKS_DIR
+        long_mod.TASKS_DIR = os.path.realpath(tmp)
+        try:
+            inside = os.path.join(tmp, "ok_task.py")
+            self._write_task(inside)
+            task = long_mod._load_task(inside)
+            self.assertEqual(task["name"], "wl-test")
+        finally:
+            long_mod.TASKS_DIR = old_dir
+
+    def test_符号链接外逃被拒(self):
+        tmp = tempfile.mkdtemp()
+        outside_dir = tempfile.mkdtemp()
+        outside = os.path.join(outside_dir, "evil_task.py")
+        self._write_task(outside)
+        link = os.path.join(tmp, "link_task.py")
+        os.symlink(outside, link)
+        old_dir = long_mod.TASKS_DIR
+        long_mod.TASKS_DIR = os.path.realpath(tmp)
+        try:
+            with self.assertRaises(PermissionError):
+                long_mod._load_task(link)  # 软链真实落点在白名单外
+        finally:
+            long_mod.TASKS_DIR = old_dir
+
+    def test_默认白名单指向仓内tasks目录(self):
+        self.assertEqual(long_mod.TASKS_DIR,
+                         os.path.join(os.path.realpath(long_mod._HERE), "tasks"))
+
+
 if __name__ == "__main__":
     unittest.main()

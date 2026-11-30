@@ -65,10 +65,10 @@ python3 九枢二期编排.py selftest
 2. **断点续跑**：七步流程（准入 → 执行 → 锁档 → 裁决 → 终审 → 判据 → 验真）每步落检查点，`resume()` 从上一步续跑，已完成步骤不重跑（留痕追加不覆盖）；
 3. **进度可查**：`status()` 随时报进度（n/7）、当前步、耗时与产物号；工位失联心跳逾刻如实标注中断，不静默。
 
-自定义任务写一个 Python 文件、暴露 `TASK` 字典即可（见 `examples/task_example.py`）：
+自定义任务写一个 Python 文件、暴露 `TASK` 字典即可（见 `tasks/task_example.py`）：
 
 ```bash
-python3 九枢长任务.py submit examples/task_example.py
+python3 九枢长任务.py submit tasks/task_example.py
 ```
 
 ### 诚实边界

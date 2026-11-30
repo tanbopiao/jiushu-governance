@@ -63,10 +63,10 @@ python3 九枢二期编排.py selftest
 2. **Checkpoint resume**: the seven-step pipeline (admit → execute → lock → adjudicate → release → criteria → verify) checkpoints after every step; `resume()` continues from the last completed step without re-running finished ones (audit trail is append-only);
 3. **Progress query**: `status()` reports progress (n/7), current step, elapsed time and artifact references at any moment; a lost worker is honestly marked INTERRUPTED once its heartbeat goes stale — never silently.
 
-To define your own task, write a Python file exposing a `TASK` dict (see `examples/task_example.py`):
+To define your own task, write a Python file exposing a `TASK` dict (see `tasks/task_example.py`):
 
 ```bash
-python3 九枢长任务.py submit examples/task_example.py
+python3 九枢长任务.py submit tasks/task_example.py
 ```
 
 ### Honest Boundaries
