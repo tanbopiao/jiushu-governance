@@ -142,4 +142,4 @@ are exposed. No ledger deletion, overwrite, or gate bypass is available through 
 
 ## License
 
-Apache License 2.0，见 [LICENSE](LICENSE)。
+Dual-licensed: AGPL-3.0 (default) or a commercial license for closed-source use — see [DUAL-LICENSE.md](DUAL-LICENSE.md).
