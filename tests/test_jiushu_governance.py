@@ -286,5 +286,52 @@ class 任务文件白名单回归(unittest.TestCase):
                          os.path.join(os.path.realpath(long_mod._HERE), "tasks"))
 
 
+class 续跑标志回归(unittest.TestCase):
+    """v0.1.3 修复回归：验收报告 resumed 字段改用真实续跑标志。
+
+    旧实现 resumed = steps_done < len(STEPS)，verify 步执行时最多 6/7 步恒成立，
+    未中断任务也声称 resumed=True 并锁档进玄圭哈希链（声明与实现脱节）。
+    """
+
+    def test_未中断任务不标续跑(self):
+        tmp = tempfile.mkdtemp()
+        old_dir = long_mod.LONG_DIR
+        long_mod.LONG_DIR = tmp
+        try:
+            ckpt = long_mod.Checkpoint("t-resume-fresh")
+            # 全新任务：无已完成步骤，不得标记续跑
+            long_mod._mark_resume_if_needed(ckpt)
+            self.assertFalse(ckpt.data.get("resumed_flag", False))
+            # 重新从盘上加载（验原子写），标志仍为 False
+            ckpt2 = long_mod.Checkpoint("t-resume-fresh")
+            self.assertFalse(ckpt2.data.get("resumed_flag", False))
+        finally:
+            long_mod.LONG_DIR = old_dir
+
+    def test_中断恢复标记续跑且幂等(self):
+        tmp = tempfile.mkdtemp()
+        old_dir = long_mod.LONG_DIR
+        long_mod.LONG_DIR = tmp
+        try:
+            ckpt = long_mod.Checkpoint("t-resume-mid")
+            ckpt.data["steps"]["admit"] = {"verdict": "ALLOW"}
+            ckpt.save()
+            # 模拟工位被杀后重启：已有步骤且无标志 → 标记续跑
+            long_mod._mark_resume_if_needed(ckpt)
+            self.assertTrue(ckpt.data["resumed_flag"])
+            # 幂等：再次调用不翻转
+            long_mod._mark_resume_if_needed(ckpt)
+            self.assertTrue(ckpt.data["resumed_flag"])
+            # 报告口径：真实标志直读
+            self.assertTrue(bool(ckpt.data.get("resumed_flag", False)))
+        finally:
+            long_mod.LONG_DIR = old_dir
+
+    def test_旧检查点无标志键按未续跑兼容(self):
+        # 旧版本落盘的检查点没有 resumed_flag 键，.get 默认 False，不误报续跑
+        legacy = {"steps": {}, "events": [], "artifact": None, "start_ts": 1}
+        self.assertFalse(bool(legacy.get("resumed_flag", False)))
+
+
 if __name__ == "__main__":
     unittest.main()

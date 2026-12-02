@@ -123,7 +123,8 @@ class Checkpoint:
         os.makedirs(LONG_DIR, exist_ok=True)
         self.path = os.path.join(LONG_DIR, task_id + ".ckpt.json")
         self.lock_path = self.path + ".lock"  # v0.1.1：检查点跨进程写锁
-        self.data = {"steps": {}, "events": [], "artifact": None, "start_ts": None}
+        self.data = {"steps": {}, "events": [], "artifact": None, "start_ts": None,
+                     "resumed_flag": False}  # v0.1.3：旧检查点无该键按 False 兼容
         if os.path.exists(self.path):
             with open(self.path, "r", encoding="utf-8") as f:
                 self.data = json.load(f)
@@ -146,6 +147,17 @@ class Checkpoint:
 # ---------------------------------------------------------------------------
 # 工位：七步全链，逐步落检查点
 # ---------------------------------------------------------------------------
+def _mark_resume_if_needed(ckpt):
+    """v0.1.3：真实续跑标志——工位启动时检查点里已有已完成步骤才算续跑。
+
+    旧实现用 steps_done < len(STEPS) 作代理判据，verify 步执行时最多 6/7 步
+    恒成立，未中断任务也会在验收报告里声称 resumed=True 并锁档进哈希链。
+    """
+    if ckpt.data["steps"] and not ckpt.data.get("resumed_flag"):
+        ckpt.data["resumed_flag"] = True
+        ckpt.save()
+
+
 def _worker(task_id, task):
     """工位主流程。任何未捕获异常 → 台账 FAILED 后退出。"""
     ledger = JobLedger()
@@ -165,6 +177,7 @@ def _worker(task_id, task):
     if ckpt.data["start_ts"] is None:
         ckpt.data["start_ts"] = mm.now_ts()
         ckpt.save()
+    _mark_resume_if_needed(ckpt)
     start_ts = ckpt.data["start_ts"]
     local_state = {}
     for ev in ckpt.data["events"]:
@@ -284,7 +297,8 @@ def _worker(task_id, task):
         report = {
             "task": task["name"], "task_id": task_id, "verdict": "ACCEPTED",
             "conclusions": ckpt.data["steps"]["criteria"]["conclusions"],
-            "process": {"steps": steps_done, "resumed": steps_done < len(STEPS)},
+            "process": {"steps": steps_done,
+                        "resumed": bool(ckpt.data.get("resumed_flag", False))},
             "gates": {"admit": ckpt.data["steps"]["admit"]["verdict"],
                       "decision": ckpt.data["steps"]["adjudicate"]["decision"],
                       "release": ckpt.data["steps"]["release"]["verdict"],
