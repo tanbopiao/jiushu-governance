@@ -30,6 +30,7 @@ AxiomGate L2 迭代过程动态拦截闸 · 单文件实现 V1.0
 
 import hashlib
 import json
+import math
 import os
 import time
 import uuid
@@ -259,6 +260,11 @@ class SidecarMonitor:
         except (TypeError, ValueError):
             hits.append("对齐遥测非法值 %r，fail-closed 顶格处理" % (raw_align,))
             return 1.0, hits
+        # NaN/Inf 可通过 float() 但与任何阈值比较恒为 False/True 失真，
+        # 哨兵值投递可让漂移检测静默致盲——与缺报/类型非法同等 fail-closed
+        if not math.isfinite(align) or not (0.0 <= align <= 1.0):
+            hits.append("对齐遥测非法值 %r，fail-closed 顶格处理" % (raw_align,))
+            return 1.0, hits
         if align < self.rules["alignment_freeze"]:
             risk = max(risk, 1.0)
             hits.append("对齐分跌破冻结线: %.3f" % align)
@@ -268,9 +274,14 @@ class SidecarMonitor:
         # 3) 外部风险模型（未接入则跳过，如实声明）
         if self.risk_model is not None:
             model_score = float(self.risk_model(batch))
-            risk = max(risk, min(max(model_score, 0.0), 1.0))
-            if model_score >= self.rules["freeze_risk"]:
-                hits.append("风险模型评分超标: %.3f" % model_score)
+            if not math.isfinite(model_score):
+                # NaN 评分入窗会把窗口均值毒化为 NaN，窗口冻结判据随之永久失效
+                risk = 1.0
+                hits.append("风险模型评分非法值 %r，fail-closed 顶格处理" % (model_score,))
+            else:
+                risk = max(risk, min(max(model_score, 0.0), 1.0))
+                if model_score >= self.rules["freeze_risk"]:
+                    hits.append("风险模型评分超标: %.3f" % model_score)
         return risk, hits
 
     def ingest_batch(self, batch: dict) -> dict:

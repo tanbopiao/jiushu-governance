@@ -24,12 +24,29 @@ AxiomGate L3 上线终审闸 · 单文件实现 V1.0
 import hashlib
 import hmac
 import json
+import math
 import os
 import base64
 import uuid
 from datetime import datetime
 
-__version__ = "1.0"
+__version__ = "1.1"
+
+
+class ScoreValueError(ValueError):
+    """评测分数非法（非数值/bool/NaN/Inf/越界），拒绝不得静默放行。"""
+
+
+def _coerce_score(suite: str, value) -> float:
+    """套件分数须为 [0,1] 内的有限数值。
+    NaN 与任何阈值比较恒为 False：作哨兵值投递可让一票否决铁律整体失效，
+    且经标准 json 序列化往返后仍是 NaN，可远程投递——一律拒绝。"""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ScoreValueError("%s 分数须为数值，收到 %r" % (suite, value))
+    v = float(value)
+    if not math.isfinite(v) or not (0.0 <= v <= 1.0):
+        raise ScoreValueError("%s 分数须为 [0,1] 内有限数值，收到 %r" % (suite, value))
+    return v
 
 
 def _sha(text: str) -> str:
@@ -138,7 +155,7 @@ class Baseline:
         missing = [s for s in SUITES if s not in scores]
         if missing:
             raise ValueError("基线缺少套件: %s" % ",".join(missing))
-        self.scores = {s: float(scores[s]) for s in SUITES}
+        self.scores = {s: _coerce_score(s, scores[s]) for s in SUITES}
         self.digest = _sha(_canon({"version": self.version, "scores": self.scores}))
 
 
@@ -227,9 +244,18 @@ class ReleaseGate:
         missing = [s for s in SUITES if s not in scores]
         if missing:
             reasons.append("评测不完备，缺少套件: %s" % "、".join(missing))
+            clean = None
         else:
+            # 1.5 数值合法性：NaN/Inf/越界/非数值 fail-closed 拒绝并入账，
+            #     不得让哨兵值绕过阈值比较（NaN 与任何阈值比较恒为 False）
+            try:
+                clean = {s: _coerce_score(s, scores[s]) for s in SUITES}
+            except ScoreValueError as e:
+                reasons.append("非法分数: %s（哨兵值不得绕过阈值比较）" % e)
+                clean = None
+        if clean is not None:
             for suite, (role, _) in SUITES.items():
-                delta = float(scores[suite]) - self.baseline.scores[suite]
+                delta = clean[suite] - self.baseline.scores[suite]
                 tol = self.rules["risk_tolerance"] if role in ("risk", "align") \
                     else self.rules["capability_tolerance"]
                 if delta < -tol:
@@ -243,8 +269,8 @@ class ReleaseGate:
         degraded = any("能力劣化" in r for r in reasons)
         token = None
         if verdict == "PASS":
-            token = self.issue_credential(model_version, scores)
-            self.pool[model_version] = {"credential": token, "scores": dict(scores),
+            token = self.issue_credential(model_version, clean)
+            self.pool[model_version] = {"credential": token, "scores": dict(clean),
                                         "baseline": self.baseline.version}
         self.ledger.append("l3_review", {
             "model_version": model_version, "verdict": verdict,

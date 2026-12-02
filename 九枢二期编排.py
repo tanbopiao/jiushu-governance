@@ -28,6 +28,14 @@ import os
 import sys
 import time
 
+# 自测封闭（v0.1.5，v0.1.7 补全）：selftest 入口必须在组件导入之前把运行态
+# 重定向到独立临时目录——memory_machine 的 EVENTS_DIR/DB_PATH 在导入时按
+# JIUSHU_STATE_ROOT 定死，隔离块放在导入之后等于没隔离：自测事件照旧写进
+# 仓库共享事件流，且断言在第二次运行起必假红。生产路径不受影响。
+if __name__ == "__main__" and sys.argv[1:2] == ["selftest"]:
+    import tempfile as _tempfile
+    os.environ["JIUSHU_STATE_ROOT"] = _tempfile.mkdtemp(prefix="jiushu-selftest-")
+
 from 九枢载道 import NINE_PIVOTS  # noqa: F401
 from 九枢执闸 import build_formation, attach_release_gate
 from AxiomGateL3终审闸 import Baseline
@@ -36,15 +44,7 @@ from 九枢一期试点 import (mm, _canon, validate_task_def, adjudicate,      
                           ReplayMismatchError)                           # noqa: F401
 from 玄圭试点 import XuanGuiKernel
 
-__version__ = "0.1"
-
-
-# 自测封闭（v0.1.5）：selftest 入口把运行态重定向到独立临时目录，
-# 不读写仓库共享运行态（events/、memory.db、state/、九枢执政/ 等），
-# 长期克隆中历班自测残留不再污染断言；生产路径不受影响。
-if __name__ == "__main__" and sys.argv[1:2] == ["selftest"]:
-    import tempfile as _tempfile
-    os.environ["JIUSHU_STATE_ROOT"] = _tempfile.mkdtemp(prefix="jiushu-selftest-")
+__version__ = "0.2"
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 RUNTIME_DIR = os.path.join(os.environ.get("JIUSHU_STATE_ROOT", _HERE), "九枢执政")

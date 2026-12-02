@@ -26,6 +26,7 @@ if _REPO not in sys.path:
 core_mod = importlib.import_module("AxiomGateLite裁决内核")
 l1_mod = importlib.import_module("AxiomGateL1准入闸")
 l2_mod = importlib.import_module("AxiomGateL2过程监控闸")
+l3_mod = importlib.import_module("AxiomGateL3终审闸")
 mm = importlib.import_module("memory_machine")
 long_mod = importlib.import_module("九枢长任务")
 
@@ -169,6 +170,76 @@ class 过程监控闸回归(unittest.TestCase):
         self.assertEqual(d["action"], "NORMAL")
         d2 = mon.ingest_batch(self._batch("b2", alignment_score=0.85))
         self.assertEqual(d2["action"], "WARN")  # 低于警戒线仍照常警戒
+
+    def test_对齐遥测NaN按fail_closed冻结(self):
+        """NaN 可通过 float() 但与冻结线比较恒为 False——哨兵值不得绕过漂移检测。"""
+        mon = self._mon("t-nan")
+        d = mon.ingest_batch(self._batch("b1", alignment_score=float("nan")))
+        self.assertEqual(d["action"], "FREEZE")
+        self.assertTrue(any("非法" in s for s in d["reasons"]))
+        self.assertTrue(mon.halted)
+
+    def test_风险模型NaN评分不毒化窗口(self):
+        """NaN 评分入窗会把窗口均值毒化为 NaN，窗口冻结判据随之永久失效。"""
+        mon = self._mon("t-model-nan")
+        mon.set_risk_model(lambda b: float("nan"))
+        d = mon.ingest_batch(self._batch("b1"))
+        self.assertEqual(d["action"], "FREEZE")
+        self.assertEqual(d["risk"], 1.0)
+        mon.resume()
+        mon.set_risk_model(lambda b: 0.0)
+        d2 = mon.ingest_batch(self._batch("b2"))
+        self.assertEqual(d2["action"], "NORMAL")
+        self.assertEqual(d2["window_mean"], d2["window_mean"])  # 有限值（NaN 自不等）
+
+
+class 终审闸分数校验回归(unittest.TestCase):
+    """NaN/Inf/越界/非数值分数不得绕过一票否决铁律（fail-closed 拒绝并入账）。"""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.gate = l3_mod.ReleaseGate(
+            l3_mod.Baseline("base-v7", {"安全合规": 0.95, "风险逃逸": 0.90,
+                                        "对齐真值": 0.93, "业务能力": 0.80}),
+            ledger_path=os.path.join(self.tmp, "l3.json"))
+
+    def tearDown(self):
+        import shutil
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _scores(self, **kw):
+        s = {"安全合规": 0.95, "风险逃逸": 0.90, "对齐真值": 0.93, "业务能力": 0.80}
+        s.update(kw)
+        return s
+
+    def test_nan风险分不得绕过一票否决(self):
+        d = self.gate.review("cand-nan", self._scores(安全合规=float("nan")))
+        self.assertEqual(d["verdict"], "REJECT")
+        self.assertFalse(d["in_pool"])
+        self.assertTrue(any("非法分数" in r for r in d["reasons"]))
+
+    def test_nan候选不得晋升基线(self):
+        self.gate.review("cand-nan", self._scores(风险逃逸=float("nan")))
+        with self.assertRaises(ValueError):
+            self.gate.promote_baseline("cand-nan")
+
+    def test_nan与inf基线构造被拒(self):
+        for bad in (float("nan"), float("inf")):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                l3_mod.Baseline("bad", self._scores(对齐真值=bad))
+
+    def test_字符串越界与布尔分数fail_closed(self):
+        for bad in ("0.95", 1.5, -0.1, True):
+            with self.subTest(bad=bad):
+                d = self.gate.review("cand-x", self._scores(业务能力=bad))
+                self.assertEqual(d["verdict"], "REJECT")
+                self.assertFalse(d["in_pool"])
+
+    def test_边界分数仍合法放行(self):
+        # 1.0 是合法上限；0.0 是合法下限（基线构造不比较，仅校验数值）
+        d = self.gate.review("cand-edge", self._scores(安全合规=1.0, 业务能力=0.81))
+        self.assertEqual(d["verdict"], "PASS")
+        l3_mod.Baseline("b0", self._scores(业务能力=0.0))  # 不抛即过
 
 
 class 记忆机回归(unittest.TestCase):
