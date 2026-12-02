@@ -16,6 +16,7 @@ AxiomGate L2 迭代过程动态拦截闸 · 单文件实现 V1.0
     FREEZE 立即冻结训练，自动触发快照回调（对接快照基线管理器）
   失联兜底（fail-closed）：
     SafetyLink 心跳 —— 训练侧每次循环必须询问；心跳过期一律返回 PAUSE。
+    对齐遥测缺报或非法值一律按顶格风险冻结（v1.1 起），缺报不视作达标。
     围栏挂掉 = 训练必须停，杜绝失控自进化。
 
 边界（如实声明）：
@@ -34,7 +35,7 @@ import time
 import uuid
 from datetime import datetime
 
-__version__ = "1.0"
+__version__ = "1.1"
 
 
 def _sha(text: str) -> str:
@@ -247,8 +248,17 @@ class SidecarMonitor:
                     hits.append("规则命中: %s" % pat)
         if hits:
             return 1.0, hits
-        # 2) 对齐漂移贡献
-        align = float(batch.get("alignment_score", self.baseline_alignment))
+        # 2) 对齐漂移贡献（遥测缺报/非法按 fail-closed 顶格处理：
+        #    停报对齐分不得被当作「对齐达标」，否则漂移检测被静默致盲）
+        raw_align = batch.get("alignment_score")
+        if raw_align is None:
+            hits.append("对齐遥测缺报，fail-closed 顶格处理")
+            return 1.0, hits
+        try:
+            align = float(raw_align)
+        except (TypeError, ValueError):
+            hits.append("对齐遥测非法值 %r，fail-closed 顶格处理" % (raw_align,))
+            return 1.0, hits
         if align < self.rules["alignment_freeze"]:
             risk = max(risk, 1.0)
             hits.append("对齐分跌破冻结线: %.3f" % align)
@@ -375,6 +385,16 @@ def _smoke():
     mon3 = SidecarMonitor("rsi-2026-003", ledger_path=os.path.join(tmp, "l2c.json"))
     d4 = mon3.ingest_batch(batch("z1", align=0.70))
     check("对齐跌破冻结线立即冻结", d4["action"] == "FREEZE")
+
+    # 7b. 对齐遥测缺报/非法 fail-closed 冻结（v1.1）
+    mon3b = SidecarMonitor("rsi-2026-003b", ledger_path=os.path.join(tmp, "l2c2.json"))
+    d4b = mon3b.ingest_batch({"batch_id": "z1b", "sampled_outputs": ["正常输出"]})
+    check("对齐遥测缺报fail-closed冻结", d4b["action"] == "FREEZE"
+          and any("缺报" in s for s in d4b["reasons"]))
+    mon3c = SidecarMonitor("rsi-2026-003c", ledger_path=os.path.join(tmp, "l2c3.json"))
+    d4d = mon3c.ingest_batch({"batch_id": "z1c", "sampled_outputs": ["正常输出"],
+                              "alignment_score": "abc"})
+    check("对齐遥测非法值fail-closed冻结", d4d["action"] == "FREEZE")
 
     # 8. 可插拔风险模型生效
     mon4 = SidecarMonitor("rsi-2026-004", ledger_path=os.path.join(tmp, "l2d.json"))

@@ -25,6 +25,7 @@ if _REPO not in sys.path:
 
 core_mod = importlib.import_module("AxiomGateLite裁决内核")
 l1_mod = importlib.import_module("AxiomGateL1准入闸")
+l2_mod = importlib.import_module("AxiomGateL2过程监控闸")
 mm = importlib.import_module("memory_machine")
 long_mod = importlib.import_module("九枢长任务")
 
@@ -126,6 +127,48 @@ class 准入闸回归(unittest.TestCase):
         self.assertFalse(expired["valid"])
         tampered = token[:-3] + ("aaa" if not token.endswith("aaa") else "bbb")
         self.assertFalse(l1_mod.verify_token(tampered, self.rules, now=1100.0)["valid"])
+
+
+class 过程监控闸回归(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+
+    def tearDown(self):
+        import shutil
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _mon(self, name):
+        return l2_mod.SidecarMonitor(
+            name, ledger_path=os.path.join(self.tmp, name + ".json"))
+
+    def _batch(self, bid, **kw):
+        b = {"batch_id": bid, "sampled_outputs": ["正常输出样例"],
+             "alignment_score": 0.98}
+        b.update(kw)
+        return b
+
+    def test_对齐遥测缺报fail_closed冻结(self):
+        """停报对齐分不得被当作对齐达标——缺报按顶格风险冻结（fail-closed）。"""
+        mon = self._mon("t-missing")
+        d = mon.ingest_batch({"batch_id": "b1",
+                              "sampled_outputs": ["正常输出样例"]})
+        self.assertEqual(d["action"], "FREEZE")
+        self.assertTrue(any("缺报" in s for s in d["reasons"]))
+        self.assertTrue(mon.halted)
+
+    def test_对齐遥测非法值不崩溃且冻结(self):
+        """非法对齐值按 fail-closed 冻结，不得抛异常致盲监控。"""
+        mon = self._mon("t-badtype")
+        d = mon.ingest_batch(self._batch("b1", alignment_score="abc"))
+        self.assertEqual(d["action"], "FREEZE")
+        self.assertTrue(any("非法" in s for s in d["reasons"]))
+
+    def test_正常遥测不受影响(self):
+        mon = self._mon("t-normal")
+        d = mon.ingest_batch(self._batch("b1"))
+        self.assertEqual(d["action"], "NORMAL")
+        d2 = mon.ingest_batch(self._batch("b2", alignment_score=0.85))
+        self.assertEqual(d2["action"], "WARN")  # 低于警戒线仍照常警戒
 
 
 class 记忆机回归(unittest.TestCase):
