@@ -38,8 +38,16 @@ from 玄圭试点 import XuanGuiKernel
 
 __version__ = "0.1"
 
+
+# 自测封闭（v0.1.5）：selftest 入口把运行态重定向到独立临时目录，
+# 不读写仓库共享运行态（events/、memory.db、state/、九枢执政/ 等），
+# 长期克隆中历班自测残留不再污染断言；生产路径不受影响。
+if __name__ == "__main__" and sys.argv[1:2] == ["selftest"]:
+    import tempfile as _tempfile
+    os.environ["JIUSHU_STATE_ROOT"] = _tempfile.mkdtemp(prefix="jiushu-selftest-")
+
 _HERE = os.path.dirname(os.path.abspath(__file__))
-RUNTIME_DIR = os.path.join(_HERE, "九枢执政")
+RUNTIME_DIR = os.path.join(os.environ.get("JIUSHU_STATE_ROOT", _HERE), "九枢执政")
 
 
 class IsolationBreachError(Exception):

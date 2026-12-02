@@ -30,9 +30,14 @@ from datetime import datetime, timedelta
 BASE = os.path.dirname(os.path.abspath(__file__))
 # 仓库布局：运行数据（events/、memory.db）留在 memory-machine/ 子目录；
 # pip 安装场景无该目录，数据落在模块同级目录。
-_DATA_HOME = os.path.join(BASE, "memory-machine")
-if os.path.isdir(_DATA_HOME):
-    BASE = _DATA_HOME
+# 自测封闭（v0.1.5）：JIUSHU_STATE_ROOT 设置时运行态整体重定向（selftest 入口注入）。
+_STATE_ROOT = os.environ.get("JIUSHU_STATE_ROOT")
+if _STATE_ROOT:
+    BASE = _STATE_ROOT
+else:
+    _DATA_HOME = os.path.join(BASE, "memory-machine")
+    if os.path.isdir(_DATA_HOME):
+        BASE = _DATA_HOME
 EVENTS_DIR = os.path.join(BASE, "events")
 SNAPSHOTS_DIR = os.path.join(BASE, "snapshots")
 PACKS_DIR = os.path.join(BASE, "packs")
