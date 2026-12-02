@@ -49,7 +49,7 @@ from 九枢一期试点 import (mm, _canon, validate_task_def, adjudicate,      
 from 九枢二期编排 import run_isolated, ZhenwuFreezeError, IsolationBreachError, GOVERN_FIELDS
 from 玄圭试点 import XuanGuiKernel
 
-__version__ = "0.1.3"
+__version__ = "0.1.6"
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 RUNTIME_DIR = os.path.join(os.environ.get("JIUSHU_STATE_ROOT", _HERE), "九枢执政")
@@ -332,8 +332,17 @@ def _worker(task_id, task):
             continue  # 断点续跑：已完成步骤不重跑
         try:
             runners[step]()
-        except Exception:
-            os._exit(1)  # fail_loud 已留痕并记账
+        except Exception as e:
+            # v0.1.6 兜底留痕：步骤内未走 fail_loud 的任意异常（判据核验裸抛、
+            # 监控冻结外溢、锁档/回放意外失败等）也响亮记账后再退出，不再
+            # 零留痕把任务晾在 RUNNING 等心跳逾刻误标「失联」。已 FAILED 的
+            # （如 execute 重试路径已留痕）不重复记账。
+            try:
+                if ledger.get(task_id)[0]["status"] != "FAILED":
+                    fail_loud(step, e)
+            except Exception:
+                pass
+            os._exit(1)
 
 
 # ---------------------------------------------------------------------------
@@ -710,6 +719,20 @@ def _selftest():
     ids = [j["task_id"] for j in conc.get()]
     check("并发登记不坏档不撞号（v0.1.2）",
           ok_children and len(ids) == 60 and len(set(ids)) == 60)
+
+    # ---- v0.1.6 回归：步骤内未捕获异常兜底留痕（不再零留痕晾 RUNNING） ----
+    run_ts6 = time.time()
+    def boom_check(_a, _e):
+        raise ValueError("判据核验裸崩（自测注入）")
+    t6 = mk_task("九枢长任务自测-裸崩兜底留痕", slow_executor)
+    t6["criteria"] = [{"id": "C-裸崩", "desc": "核验即裸崩", "check": boom_check}]
+    tid6 = submit(t6)
+    fin6 = _wait_done(tid6)
+    evs6 = [e["kind"] for e in mm.read_events(since_ts=run_ts6)
+            if e["entity"] == "九枢长任务自测-裸崩兜底留痕"]
+    check("步骤裸崩兜底留痕并记账（v0.1.6）",
+          fin6["status"] == "FAILED" and "ValueError" in (fin6["error"] or "")
+          and evs6.count("fail:criteria") == 1)
 
     shutil.rmtree(tmp, ignore_errors=True)
     n_pass = sum(1 for _, ok in results if ok)

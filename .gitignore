@@ -11,3 +11,6 @@ axiomgate_l3_snapshot.json
 .nfs*
 events/
 memory.db
+build/
+dist/
+*.egg-info/
