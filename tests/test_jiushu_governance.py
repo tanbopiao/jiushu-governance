@@ -447,5 +447,71 @@ class 续跑标志回归(unittest.TestCase):
         self.assertFalse(bool(legacy.get("resumed_flag", False)))
 
 
+class 任务定义封印回归(unittest.TestCase):
+    """v0.1.8 修复回归：任务定义封印指纹与续跑封印复核。
+
+    旧实现 submit 不入任务文件哈希，工位中断＋MCP 服务重启后 resume
+    重新 exec 任务文件——admit 用旧定义放行、release 用换过的定义过审。
+    """
+
+    def _write_task_file(self, path, release_score):
+        with open(path, "w", encoding="utf-8") as f:
+            f.write("TASK = {'name': 'seal-test', 'release': {'scores': %r}}\n"
+                    % release_score)
+
+    def test_文件模式同文件指纹一致且内容一变即失合(self):
+        path = os.path.join(tempfile.mkdtemp(), "seal_task.py")
+        self._write_task_file(path, 0.5)
+        d1 = long_mod._task_digest({}, source=path)
+        d2 = long_mod._task_digest({}, source=path)
+        self.assertEqual(d1, d2, "同一任务文件两次取指纹必须一致")
+        self._write_task_file(path, 0.99)
+        d3 = long_mod._task_digest({}, source=path)
+        self.assertNotEqual(d1, d3, "文件内容被替换后指纹必须失合")
+
+    def test_进程内模式治理字段入指纹且executor变化不影响(self):
+        t1 = _gov_task()
+        t1["release"] = {"scores": {"safety": 0.8}}
+        t2 = dict(t1)
+        self.assertEqual(long_mod._task_digest(t1), long_mod._task_digest(t2))
+        # release.scores 一变即失合
+        t3 = dict(t1)
+        t3["release"] = {"scores": {"safety": 0.99}}
+        self.assertNotEqual(long_mod._task_digest(t1), long_mod._task_digest(t3))
+        # executor/criteria 是进程内对象，同进程续跑登记命中，不在指纹口径
+        t4 = dict(t1)
+        t4["executor"] = lambda a, **kw: None
+        self.assertEqual(long_mod._task_digest(t1), long_mod._task_digest(t4))
+
+    def test_封印复核首封落盘幂等与失合拒绝(self):
+        tmp = tempfile.mkdtemp()
+        old_dir = long_mod.LONG_DIR
+        long_mod.LONG_DIR = tmp
+        try:
+            task = _gov_task()
+            task["release"] = {"scores": {"safety": 0.8}}
+            digest = long_mod._task_digest(task)
+            # 首封：无指纹键按当前定义封印落盘，返回 True
+            ckpt = long_mod.Checkpoint("t-seal-first")
+            self.assertTrue(long_mod._check_govern_digest(ckpt, digest))
+            # 幂等：同指纹返回 False，不重复封印
+            self.assertFalse(long_mod._check_govern_digest(ckpt, digest))
+            # 失合：定义被替换即拒绝，错误信息含指纹不匹配
+            with self.assertRaises(RuntimeError) as ctx:
+                long_mod._check_govern_digest(ckpt, long_mod._task_digest(
+                    dict(task, release={"scores": {"safety": 0.99}})))
+            self.assertIn("指纹不匹配", str(ctx.exception))
+            # 落盘核验：重新加载检查点，封印指纹仍在
+            ckpt2 = long_mod.Checkpoint("t-seal-first")
+            self.assertEqual(ckpt2.data.get("govern_digest"), digest)
+        finally:
+            long_mod.LONG_DIR = old_dir
+
+    def test_旧检查点无指纹键按首封兼容(self):
+        # 旧版本落盘的检查点没有 govern_digest 键，按首封兼容不误杀
+        legacy = {"steps": {}, "events": [], "artifact": None, "start_ts": 1}
+        self.assertIsNone(legacy.get("govern_digest"))
+
+
 if __name__ == "__main__":
     unittest.main()

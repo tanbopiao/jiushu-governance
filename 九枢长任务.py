@@ -28,6 +28,7 @@
 
 import contextlib
 import fcntl
+import hashlib
 import importlib.util
 import json
 import os
@@ -49,7 +50,7 @@ from 九枢一期试点 import (mm, _canon, validate_task_def, adjudicate,      
 from 九枢二期编排 import run_isolated, ZhenwuFreezeError, IsolationBreachError, GOVERN_FIELDS
 from 玄圭试点 import XuanGuiKernel
 
-__version__ = "0.1.6"
+__version__ = "0.1.8"
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 RUNTIME_DIR = os.path.join(os.environ.get("JIUSHU_STATE_ROOT", _HERE), "九枢执政")
@@ -165,7 +166,40 @@ def _mark_resume_if_needed(ckpt):
         ckpt.save()
 
 
-def _worker(task_id, task):
+def _task_digest(task, source=None):
+    """v0.1.8：任务定义封印指纹。
+
+    文件任务对任务文件全文取哈希（executor/判据/治理字段全覆盖）——
+    派发后文件被替换即指纹失合；进程内任务对治理字段（admission/
+    adjudication/release/baseline）规范序列化取哈希（executor/判据为
+    进程内对象，同进程续跑登记命中，不存在重载替换路径）。
+    """
+    if (isinstance(source, str) and source not in ("prod", "in-process")
+            and os.path.isfile(source)):
+        with open(source, "rb") as f:
+            return hashlib.sha256(f.read()).hexdigest()
+    govern = {k: task.get(k)
+              for k in ("admission", "adjudication", "release", "baseline")}
+    return hashlib.sha256(_canon(govern).encode("utf-8")).hexdigest()
+
+
+def _check_govern_digest(ckpt, digest):
+    """v0.1.8：续跑封印复核。检查点无指纹（首次运行或旧版本遗留）按当前
+    定义封印落盘；已有指纹与当前定义失合即拒绝——七步链各步必须消费
+    同一份任务定义，不许 admit 用旧定义放行、release 用新定义过审。"""
+    stored = ckpt.data.get("govern_digest")
+    if stored is None:
+        ckpt.data["govern_digest"] = digest
+        ckpt.save()
+        return True
+    if stored != digest:
+        raise RuntimeError(
+            "任务定义指纹不匹配（检查点 %s… ≠ 当前 %s…）：任务定义在派发后"
+            "被变更，拒绝续跑（fail-closed）" % (stored[:16], digest[:16]))
+    return False
+
+
+def _worker(task_id, task, source=None):
     """工位主流程。任何未捕获异常 → 台账 FAILED 后退出。"""
     ledger = JobLedger()
 
@@ -206,6 +240,14 @@ def _worker(task_id, task):
         set_job(status="FAILED", error="%s: %s" % (type(exc).__name__, exc),
                 finished_at=time.time())
         raise exc
+
+    # v0.1.8：任务定义封印复核——派发时的定义指纹落检查点，续跑重载
+    # （服务重启后从任务文件重新 exec）失合即响亮拒绝，堵「admit 用旧
+    # 定义放行、release 用换过的定义过审」的拼接链。
+    try:
+        _check_govern_digest(ckpt, _task_digest(task, source))
+    except RuntimeError as e:
+        fail_loud("resume", e)
 
     def trace(kind, detail):
         if kind == "output":
@@ -427,7 +469,7 @@ def submit(source):
             # v0.1.2：父进程若在登记前崩溃，工位自补 pid（幂等，不覆盖父进程登记值）
             ledger.update(task_id, lambda j: j.setdefault("pid", os.getpid()))
             ledger.update(task_id, lambda j: j.update(status="RUNNING", heartbeat=time.time()))
-            _worker(task_id, task)
+            _worker(task_id, task, source)
             os._exit(0)
         except SystemExit:
             raise
@@ -522,7 +564,7 @@ def resume(task_id, force=False):
     if pid == 0:
         os.setsid()  # 脱离进程组，父进程退出后仍独立跑完
         try:
-            _worker(task_id, task)
+            _worker(task_id, task, job.get("source"))
             os._exit(0)
         except SystemExit:
             raise
