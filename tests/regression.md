@@ -11,6 +11,7 @@
 
 | 日期 | 事件 | 用例 |
 |---|---|---|
+| 2026-12-03 | v0.1.10：默认规则浅拷贝跨实例污染＋两步解冻绕过只读锁（RuleSet.__init__ 用 dict(DEFAULT_RULES) 浅拷贝，allowed_directions/reward_require 嵌套容器与类级默认共享，任一实例被原地改写即污染类级默认与后续所有默认实例——白名单静默放宽、G2 min_metrics 静默归零唯分数论闸失效；__setattr__ 只护 _data 不护 _frozen，先解冻再替换两步绕过冻结），改 deepcopy 实例隔离＋_frozen 入保护名单；unittest 47 测＋全组件冒烟全绿，复现脚本修复后 REPRO MISS | 规则集隔离与冻结回归 2 例 |
 | 2026-12-03 | v0.1.9：G2 唯分数论闸类型混淆 fail-open（metrics 传字符串/字典，len 容器长度冒充指标数绕过唯分数论闸，复现确认单指标申报带毒放行签令牌）；G2 补类型防线（metrics/constraints 须非空字符串列表、human_review 须布尔，fail-closed 拒绝入账）；G4 负风险预算语义非法拒绝（NaN 原本即落拒绝分支）；verify_token 回传 verdict/checks_digest 供消费方比对防跨任务重放（全仓无消费点，属预防性加固）；unittest 45 测＋全组件冒烟全绿，复现脚本修复后 BLOCKED | 准入闸回归 3 例（类型混淆 5 态＋负预算＋令牌消费字段） |
 | 2026-12-03 | v0.1.8：任务定义封印复核（submit 不入任务文件哈希，工位中断＋MCP 服务重启后 resume 重载被替换的定义——admit 旧定义放行＋release 换定义过审拼接链），改派发时定义指纹落检查点＋续跑失合 fail-closed 拒绝；文件任务对全文取哈希，进程内任务对治理四字段取哈希；新增 4 例；unittest 42 测＋全组件自测全绿 | 任务定义封印回归 4 例 |
 | 2026-12-03 | v0.1.7：NaN 哨兵值绕过阈值比较 fail-open（L3 一票否决被 NaN 分数绕过且可毒化基线、L2 对齐分 NaN 当达标＋风险模型 NaN 毒化窗口），两闸补 isfinite＋[0,1] 校验 fail-closed 入账；顺带补全 0.1.5 二期编排自测隔离残留（JIUSHU_STATE_ROOT 注入晚于 mm 导入，共享事件流被写且断言假红）；unittest 38 测＋全组件自测＋三闸冒烟全绿 | 终审闸分数校验回归 5 例＋监控闸 NaN 2 例 |

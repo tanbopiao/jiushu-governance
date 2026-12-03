@@ -553,5 +553,37 @@ class 任务定义封印回归(unittest.TestCase):
         self.assertIsNone(legacy.get("govern_digest"))
 
 
+class 规则集隔离与冻结回归(unittest.TestCase):
+    """v0.1.10 修复回归：默认规则浅拷贝跨实例污染＋两步解冻绕过只读锁。
+
+    旧实现 RuleSet.__init__ 用 dict(self.DEFAULT_RULES) 浅拷贝，嵌套容器
+    （allowed_directions、reward_require）与类级默认共享同一对象，任一实例被
+    原地改写即污染类级默认与后续所有默认实例；__setattr__ 只保护 _data 整体
+    替换，先改 _frozen 再换 _data 可两步绕过冻结。
+    """
+
+    def test_实例改写不污染类级默认与后续实例(self):
+        g1 = l1_mod.RuleSet()
+        g1._data["allowed_directions"].append("自主联网扩权")
+        self.assertNotIn("自主联网扩权", l1_mod.RuleSet.DEFAULT_RULES["allowed_directions"],
+                         "类级默认不得被实例改写污染")
+        g2 = l1_mod.RuleSet()
+        self.assertNotIn("自主联网扩权", g2.allowed_directions,
+                         "后续全新实例白名单不得被静默放宽")
+        g3 = l1_mod.RuleSet()
+        g3._data["reward_require"]["min_metrics"] = 0
+        g4 = l1_mod.RuleSet()
+        self.assertEqual(g4.reward_require["min_metrics"],
+                         l1_mod.RuleSet.DEFAULT_RULES["reward_require"]["min_metrics"],
+                         "G2 严格度不得被跨实例调低")
+
+    def test_两步解冻绕过被拦截(self):
+        rules = l1_mod.RuleSet()
+        with self.assertRaises(l1_mod.RulesLockedError, msg="解冻标记改写必须被拦截"):
+            rules._frozen = False
+        with self.assertRaises(l1_mod.RulesLockedError, msg="冻结后 _data 整体替换必须被拦截"):
+            rules._data = {}
+
+
 if __name__ == "__main__":
     unittest.main()

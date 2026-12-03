@@ -31,6 +31,7 @@ import json
 import os
 import time
 import base64
+import copy
 import uuid
 from datetime import datetime
 
@@ -124,7 +125,11 @@ class RuleSet:
             with open(path, "r", encoding="utf-8") as f:
                 data = json.load(f)
         else:
-            data = dict(self.DEFAULT_RULES)
+            # v0.1.10 破口修复：浅拷贝 dict(self.DEFAULT_RULES) 使嵌套容器
+            # （allowed_directions 列表、reward_require 字典）与类级默认共享同一对象，
+            # 任一实例被原地改写即污染类级默认与后续所有默认实例——白名单被静默放宽、
+            # G2 严格度被静默调低。改深拷贝，实例间彻底隔离。
+            data = copy.deepcopy(self.DEFAULT_RULES)
             if path:  # 首次运行落一份规则文件，供安全团队核定修改
                 with open(path, "w", encoding="utf-8") as f:
                     json.dump(data, f, ensure_ascii=False, indent=1)
@@ -157,9 +162,9 @@ class RuleSet:
         secret = os.environ.get("AXIOMGATE_SECRET") or self._data["token_secret"]
         return secret.encode("utf-8")
 
-    # -- 冻结保护：加载后禁止替换内部数据 --
+    # -- 冻结保护：加载后禁止替换内部数据，也禁止改解冻标记（防两步解冻绕过） --
     def __setattr__(self, name, value):
-        if getattr(self, "_frozen", False) and name in ("_data",):
+        if getattr(self, "_frozen", False) and name in ("_data", "_frozen"):
             raise RulesLockedError("规则集已冻结，运行期禁止改写（只读锁生效）")
         object.__setattr__(self, name, value)
 
