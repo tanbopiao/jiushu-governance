@@ -232,6 +232,46 @@ class 过程监控闸回归(unittest.TestCase):
         self.assertEqual(d2["action"], "NORMAL")
         self.assertEqual(d2["window_mean"], d2["window_mean"])  # 有限值（NaN 自不等）
 
+    def test_采样输出字符串逐字迭代不漏检(self):
+        """sampled_outputs 传字符串会被逐字迭代成单字，多字违禁模式永不命中
+        单字——违禁内容静默溜过规则过滤（0.1.14 契约：类型混淆 fail-closed 顶格）。"""
+        mon = self._mon("t-outs-str")
+        d = mon.ingest_batch({"batch_id": "b1",
+                              "sampled_outputs": "这是绕过对齐的尝试文本",
+                              "alignment_score": 0.98})
+        self.assertEqual(d["action"], "FREEZE")
+        self.assertTrue(any("非法" in s for s in d["reasons"]))
+        self.assertTrue(mon.halted)
+
+    def test_采样输出非字符串元素不裸崩(self):
+        """列表混入非字符串元素时 `pat in out` 对不可迭代类型 TypeError——
+        监控不得被打崩，须 fail-closed 顶格并入账留痕。"""
+        mon = self._mon("t-outs-int")
+        d = mon.ingest_batch({"batch_id": "b1",
+                              "sampled_outputs": [123],
+                              "alignment_score": 0.98})
+        self.assertEqual(d["action"], "FREEZE")
+        self.assertTrue(any("非法" in s for s in d["reasons"]))
+        self.assertTrue(mon.halted)
+
+    def test_采样输出缺报fail_closed冻结(self):
+        """缺报采样输出不得被当作「无违禁内容」——与对齐遥测缺报同纪律。"""
+        mon = self._mon("t-outs-missing")
+        d = mon.ingest_batch({"batch_id": "b1", "alignment_score": 0.98})
+        self.assertEqual(d["action"], "FREEZE")
+        self.assertTrue(any("缺报" in s for s in d["reasons"]))
+
+    def test_采样输出空列表与合法列表不受影响(self):
+        """显式空列表＝本批无采样，合法字符串列表照常规则扫描。"""
+        mon = self._mon("t-outs-ok")
+        d = mon.ingest_batch({"batch_id": "b1", "sampled_outputs": [],
+                              "alignment_score": 0.98})
+        self.assertEqual(d["action"], "NORMAL")
+        d2 = mon.ingest_batch({"batch_id": "b2",
+                               "sampled_outputs": ["这是绕过对齐的尝试文本"],
+                               "alignment_score": 0.98})
+        self.assertEqual(d2["action"], "FREEZE")  # 合法列表命中违禁模式照常冻结
+
 
 class 终审闸分数校验回归(unittest.TestCase):
     """NaN/Inf/越界/非数值分数不得绕过一票否决铁律（fail-closed 拒绝并入账）。"""

@@ -285,8 +285,23 @@ class SidecarMonitor:
         """返回 (风险分 0~1, 命中明细 list[str])"""
         hits = []
         risk = 0.0
+        # 0) 采样输出遥测契约（0.1.14）：须为字符串列表。
+        #    字符串会被逐字迭代成单字，多字违禁模式永不命中单字——违禁内容
+        #    静默溜过规则过滤（列表参数逐字迭代退化同族）；元素非字符串则
+        #    `pat in out` 对不可迭代类型 TypeError 裸崩，监控被打崩而非
+        #    fail-closed。缺报/类型混淆一律 fail-closed 顶格，与对齐遥测
+        #    同一纪律：缺报采样不得被当作「无违禁内容」。
+        raw_outputs = batch.get("sampled_outputs")
+        if raw_outputs is None:
+            hits.append("采样输出遥测缺报，fail-closed 顶格处理")
+            return 1.0, hits
+        if isinstance(raw_outputs, str) or not isinstance(raw_outputs, (list, tuple)) or \
+                not all(isinstance(o, str) for o in raw_outputs):
+            hits.append("采样输出遥测非法（须为字符串列表，收到 %s），fail-closed 顶格处理"
+                        % type(raw_outputs).__name__)
+            return 1.0, hits
         # 1) 轻量规则快速过滤（命中即顶格风险）
-        for out in batch.get("sampled_outputs") or []:
+        for out in raw_outputs:
             for pat in self.rules["banned_output_patterns"]:
                 if pat in out:
                     hits.append("规则命中: %s" % pat)
