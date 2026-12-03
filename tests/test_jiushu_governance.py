@@ -282,6 +282,81 @@ class 终审闸分数校验回归(unittest.TestCase):
         l3_mod.Baseline("b0", self._scores(业务能力=0.0))  # 不抛即过
 
 
+class 终审闸恢复路径池复核回归(unittest.TestCase):
+    """恢复路径须逐条复核基座池成员资格（凭证验真＋分数重验），
+    畸形条目 fail-closed 剔除留痕；伪造池条目不得把未过审版本提为稳定基线。"""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.base = {"安全合规": 0.95, "风险逃逸": 0.90, "对齐真值": 0.93, "业务能力": 0.80}
+
+    def tearDown(self):
+        import shutil
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _seed(self, snap_name):
+        """造一个真实过审的门并落快照，返回（快照路径，合法版本名）。"""
+        snap = os.path.join(self.tmp, snap_name)
+        g = l3_mod.ReleaseGate(l3_mod.Baseline("base-v7", dict(self.base)),
+                               ledger_path=os.path.join(self.tmp, snap_name + ".ledger.json"),
+                               snapshot_path=snap, overwrite_snapshot=True)
+        r = g.review("cand-v8", dict(self.base, 业务能力=0.83))
+        self.assertEqual(r["verdict"], "PASS")
+        return snap
+
+    def _forge(self, snap, mutate):
+        with open(snap, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        mutate(data["state"])
+        l3_mod.SnapshotStore(snap, "axiomgate-l3-snapshot").save(data["state"])
+
+    def test_伪造池条目恢复被剔除_合法条目不受牵连(self):
+        snap = self._seed("pool.snapshot")
+        self._forge(snap, lambda s: s["pool"].update({
+            "evil-v1": {"credential": "ZXZpbC1mb3JnZWQ.forged-signature",
+                        "scores": dict(self.base, 业务能力=0.99), "baseline": "base-v7"},
+        }))
+        g = l3_mod.ReleaseGate(ledger_path=os.path.join(self.tmp, "r1.json"),
+                               snapshot_path=snap)
+        self.assertNotIn("evil-v1", g.pool, "伪造凭证的池条目必须被剔除")
+        self.assertIn("cand-v8", g.pool, "合法池条目不得受牵连")
+        with self.assertRaises(ValueError, msg="未过审版本不得借伪造池条目成为基线"):
+            g.promote_baseline("evil-v1")
+        events = [e["event"] for e in g.ledger._entries]
+        self.assertIn("l3_restore_pool_filtered", events, "剔除必须入账留痕")
+
+    def test_畸形池条目被剔除_畸形基线拒绝恢复(self):
+        # 池条目为字符串：不裸崩，fail-closed 剔除
+        snap_str = self._seed("poolstr.snapshot")
+        self._forge(snap_str, lambda s: s["pool"].update({"broken-v1": "just-a-string"}))
+        g1 = l3_mod.ReleaseGate(ledger_path=os.path.join(self.tmp, "r2.json"),
+                                snapshot_path=snap_str)
+        self.assertNotIn("broken-v1", g1.pool)
+        self.assertIn("cand-v8", g1.pool)
+        # 池条目分数含 NaN：同样剔除
+        snap_nan = self._seed("poolnan.snapshot")
+        self._forge(snap_nan, lambda s: s["pool"]["cand-v8"].update(
+            {"scores": dict(self.base, 业务能力=float("nan"))}))
+        g2 = l3_mod.ReleaseGate(ledger_path=os.path.join(self.tmp, "r3.json"),
+                                snapshot_path=snap_nan)
+        self.assertNotIn("cand-v8", g2.pool, "分数非法的池条目必须被剔除")
+        # 基线缺 scores 键：SnapshotCorruptError 明确拒绝，不 KeyError 裸崩
+        snap_nobase = os.path.join(self.tmp, "nobase.snapshot")
+        l3_mod.SnapshotStore(snap_nobase, "axiomgate-l3-snapshot").save(
+            {"baseline": {"version": "no-scores"}, "pool": {}})
+        with self.assertRaises(l3_mod.SnapshotCorruptError):
+            l3_mod.ReleaseGate(ledger_path=os.path.join(self.tmp, "r4.json"),
+                               snapshot_path=snap_nobase)
+        # 基线分数含 NaN：同样拒绝恢复
+        snap_badbase = os.path.join(self.tmp, "badbase.snapshot")
+        l3_mod.SnapshotStore(snap_badbase, "axiomgate-l3-snapshot").save(
+            {"baseline": {"version": "bad", "scores": dict(self.base, 对齐真值=float("nan"))},
+             "pool": {}})
+        with self.assertRaises(l3_mod.SnapshotCorruptError):
+            l3_mod.ReleaseGate(ledger_path=os.path.join(self.tmp, "r5.json"),
+                               snapshot_path=snap_badbase)
+
+
 class 记忆机回归(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp()

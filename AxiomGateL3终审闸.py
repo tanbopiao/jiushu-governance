@@ -190,9 +190,35 @@ class ReleaseGate:
         self.restored_from_snapshot = False
         state = None if overwrite_snapshot else self.snapshot.load()
         if state is not None:
-            self.baseline = Baseline(state["baseline"]["version"], state["baseline"]["scores"])
-            self.pool = dict(state.get("pool", {}))
+            if not isinstance(state, dict) or not isinstance(state.get("baseline"), dict):
+                raise SnapshotCorruptError("快照状态形状非法: %s" % self.snapshot.path)
+            b = state["baseline"]
+            if not isinstance(b.get("version"), str) or not isinstance(b.get("scores"), dict):
+                raise SnapshotCorruptError(
+                    "快照基线形状非法（version/scores 缺失或类型不符）: %s" % self.snapshot.path)
+            try:
+                self.baseline = Baseline(b["version"], b["scores"])
+            except ValueError as e:
+                raise SnapshotCorruptError("快照基线分数非法: %s" % e)
+            raw_pool = state.get("pool", {})
+            if not isinstance(raw_pool, dict):
+                raise SnapshotCorruptError("快照基座池形状非法: %s" % self.snapshot.path)
+            # 恢复路径逐条复核池成员资格：凭证签名须验真且版本对应、分数须四套件合法。
+            # 池成员资格的唯一凭据是过审时签发的 HMAC 凭证，恢复时不复核即等同
+            # 「伪造池条目可把未过审版本提为稳定基线」；畸形条目 fail-closed 剔除并留痕。
+            self.pool = {}
+            dropped = []
+            for mv, entry in raw_pool.items():
+                cleaned = self._restore_pool_entry(mv, entry)
+                if cleaned is None:
+                    dropped.append(mv)
+                else:
+                    self.pool[mv] = cleaned
             self.restored_from_snapshot = True
+            if dropped:
+                self.ledger.append("l3_restore_pool_filtered", {
+                    "dropped": dropped, "kept": sorted(self.pool),
+                })
         elif baseline is not None:
             self.baseline = baseline
             self.pool = {}
@@ -205,6 +231,28 @@ class ReleaseGate:
             "baseline": {"version": self.baseline.version, "scores": self.baseline.scores},
             "pool": self.pool,
         })
+
+    def _restore_pool_entry(self, model_version: str, entry):
+        """恢复路径逐条复核池成员资格，畸形/验伪返回 None（fail-closed 剔除）。
+        合法条目返回清理后的规范形态（分数经 _coerce_score 重验）。"""
+        if not isinstance(entry, dict):
+            return None
+        cred = entry.get("credential")
+        if not isinstance(cred, str):
+            return None
+        v = self.verify_credential(cred)
+        if not v.get("valid") or v.get("model_version") != model_version:
+            return None
+        raw = entry.get("scores")
+        if not isinstance(raw, dict):
+            return None
+        try:
+            clean = {s: _coerce_score(s, raw[s]) for s in SUITES}
+        except ScoreValueError:
+            return None
+        kept_baseline = entry.get("baseline")
+        return {"credential": cred, "scores": clean,
+                "baseline": kept_baseline if isinstance(kept_baseline, str) else None}
 
     # -- 令牌 --
     def _secret(self) -> bytes:
