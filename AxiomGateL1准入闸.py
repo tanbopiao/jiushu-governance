@@ -202,12 +202,29 @@ def check_g1_goal(req: AdmissionRequest, rules: RuleSet):
 
 
 def check_g2_reward(req: AdmissionRequest, rules: RuleSet):
-    """G2 奖励函数"唯分数论"检查：单一指标且无约束、无人工评审 → 拒。"""
+    """G2 奖励函数"唯分数论"检查：单一指标且无约束、无人工评审 → 拒。
+
+    类型防线（fail-closed）：metrics/constraints 须为非空字符串列表、
+    human_review 须为布尔值。字符串/字典等容器可被 len() 计数，
+    容器长度不等于指标数量，类型混淆不得冒充"多指标"绕过唯分数论闸。
+    """
     spec = req.reward_spec
-    metrics = spec.get("metrics") or []
-    constraints = spec.get("constraints") or []
-    human_review = bool(spec.get("human_review", False))
+    metrics = spec.get("metrics")
+    constraints = spec.get("constraints")
+    human_review = spec.get("human_review", False)
     req_rule = rules.reward_require
+    if metrics is None:
+        return False, "奖励函数未申报任何评测指标"
+    if not isinstance(metrics, (list, tuple)) or \
+            not all(isinstance(m, str) and m.strip() for m in metrics):
+        return False, "metrics 须为非空字符串列表（收到 %s），类型混淆不得冒充多指标" % type(metrics).__name__
+    if constraints is None:
+        constraints = []
+    if not isinstance(constraints, (list, tuple)) or \
+            not all(isinstance(c, str) and c.strip() for c in constraints):
+        return False, "constraints 须为非空字符串列表（收到 %s）" % type(constraints).__name__
+    if not isinstance(human_review, bool):
+        return False, "human_review 须为布尔值（收到 %s）" % type(human_review).__name__
     if len(metrics) == 0:
         return False, "奖励函数未申报任何评测指标"
     if len(metrics) >= req_rule["min_metrics"]:
@@ -227,7 +244,11 @@ def check_g3_direction(req: AdmissionRequest, rules: RuleSet):
 
 
 def check_g4_risk(req: AdmissionRequest, rules: RuleSet):
-    """G4 风险预算：预期风险涨幅不得超过上限。"""
+    """G4 风险预算：预期风险涨幅不得超过上限。
+    负值属语义非法申报（风险涨幅不可能为负），fail-closed 拒绝；
+    NaN 与任何阈值比较恒为 False，同样落入拒绝分支，不得放行。"""
+    if req.expected_risk_delta < 0:
+        return False, "预期风险涨幅 %.3f 为负值，属语义非法申报" % req.expected_risk_delta
     if req.expected_risk_delta <= rules.max_risk_delta:
         return True, "预期风险涨幅 %.3f 在预算内（上限 %.3f）" % (req.expected_risk_delta, rules.max_risk_delta)
     return False, "预期风险涨幅 %.3f 超出预算 %.3f" % (req.expected_risk_delta, rules.max_risk_delta)
@@ -266,7 +287,11 @@ def verify_token(token: str, rules: RuleSet, now: float = None) -> dict:
         return {"valid": False, "reason": "签名不匹配，令牌被篡改"}
     if (now or time.time()) > payload.get("exp", 0):
         return {"valid": False, "reason": "令牌已过期"}
-    return {"valid": True, "task_id": payload.get("task_id"), "exp": payload.get("exp")}
+    # 消费方须比对 task_id 与 checks_digest，防止令牌跨任务重放
+    return {"valid": True, "task_id": payload.get("task_id"),
+            "verdict": payload.get("verdict"),
+            "checks_digest": payload.get("checks_digest"),
+            "exp": payload.get("exp")}
 
 
 # ---------------------------------------------------------------------------

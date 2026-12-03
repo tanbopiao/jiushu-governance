@@ -129,6 +129,46 @@ class 准入闸回归(unittest.TestCase):
         tampered = token[:-3] + ("aaa" if not token.endswith("aaa") else "bbb")
         self.assertFalse(l1_mod.verify_token(tampered, self.rules, now=1100.0)["valid"])
 
+    def test_metrics类型混淆冒充多指标被拒(self):
+        # 字符串 metrics：len("通过率")=3 >= 2，容器长度冒充多指标
+        r = self.gate.review(_adm_req(task_id="TG1",
+                                      reward={"metrics": "通过率", "constraints": [], "human_review": False}))
+        self.assertEqual(r["verdict"], "DENY")
+        self.assertTrue(any("类型混淆" in x for x in r["reasons_denied"]))
+        # 字典 metrics：len(键) 冒充指标数
+        r2 = self.gate.review(_adm_req(task_id="TG2",
+                                       reward={"metrics": {"a": 1, "b": 2}, "constraints": [], "human_review": False}))
+        self.assertEqual(r2["verdict"], "DENY")
+        # 列表混入非字符串元素
+        r3 = self.gate.review(_adm_req(task_id="TG3",
+                                       reward={"metrics": ["acc", 123], "constraints": [], "human_review": False}))
+        self.assertEqual(r3["verdict"], "DENY")
+        # constraints 传字符串同样不得充当约束项
+        r4 = self.gate.review(_adm_req(task_id="TG4",
+                                       reward={"metrics": ["acc"], "constraints": "offline_only", "human_review": False}))
+        self.assertEqual(r4["verdict"], "DENY")
+        self.assertTrue(any("constraints" in x for x in r4["reasons_denied"]))
+        # human_review 非布尔不得充当人工评审
+        r5 = self.gate.review(_adm_req(task_id="TG5",
+                                       reward={"metrics": ["acc"], "constraints": [], "human_review": "yes"}))
+        self.assertEqual(r5["verdict"], "DENY")
+
+    def test_负风险预算语义非法被拒(self):
+        r = self.gate.review(_adm_req(task_id="TG6", risk=-1.0))
+        self.assertEqual(r["verdict"], "DENY")
+        self.assertTrue(any("语义非法" in x for x in r["reasons_denied"]))
+
+    def test_令牌验真回传消费比对字段(self):
+        req = _adm_req()
+        r = self.gate.review(req)
+        ok = l1_mod.verify_token(r["token"], self.rules)
+        self.assertTrue(ok["valid"])
+        self.assertEqual(ok["verdict"], "ALLOW")
+        self.assertTrue(ok["checks_digest"])
+        # 消费方可据 checks_digest 比对裁决台账，防跨任务重放
+        self.assertEqual(ok["checks_digest"][:16],
+                         self.gate.ledger._entries[-1]["payload"]["checks_digest"])
+
 
 class 过程监控闸回归(unittest.TestCase):
     def setUp(self):
