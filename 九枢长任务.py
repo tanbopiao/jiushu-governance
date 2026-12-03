@@ -126,6 +126,16 @@ class JobLedger:
 # ---------------------------------------------------------------------------
 # 检查点（逐步落盘，原子写）
 # ---------------------------------------------------------------------------
+class CheckpointCorruptError(Exception):
+    """检查点完整性校验失败（被改动或损坏）或格式不受信任，直接报错不静默。"""
+
+
+def _ckpt_integrity(data) -> str:
+    """检查点完整性指纹：对数据规范化序列化取 SHA256（与 L2/L3 快照同思路）。"""
+    return hashlib.sha256(
+        json.dumps(data, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()
+
+
 class Checkpoint:
     def __init__(self, task_id):
         os.makedirs(LONG_DIR, exist_ok=True)
@@ -135,7 +145,26 @@ class Checkpoint:
                      "resumed_flag": False}  # v0.1.3：旧检查点无该键按 False 兼容
         if os.path.exists(self.path):
             with open(self.path, "r", encoding="utf-8") as f:
-                self.data = json.load(f)
+                raw = json.load(f)
+            # v0.1.9：断点续跑的信任根不得是裸 JSON——检查点决定七步链哪些步
+            # 被跳过，与 L2/L3 快照同权重。落盘带完整性指纹，加载缺指纹（旧
+            # 格式或被剥离）或指纹失合（被篡改/损坏）一律 fail-closed 拒绝，
+            # 杜绝伪造步骤驱动续跑跳过闸口、产出 ACCEPTED 验收报告。
+            if not isinstance(raw, dict):
+                raise CheckpointCorruptError("检查点格式非法：须为对象: %s" % self.path)
+            stored = raw.pop("integrity", None)
+            if stored is None:
+                raise CheckpointCorruptError(
+                    "检查点缺完整性指纹（旧格式或被剥离，不受信任，请重新派发任务）: %s" % self.path)
+            if stored != _ckpt_integrity(raw):
+                raise CheckpointCorruptError("检查点完整性校验失败（被改动或损坏）: %s" % self.path)
+            if not isinstance(raw.get("steps"), dict) or \
+                    not isinstance(raw.get("events"), list):
+                raise CheckpointCorruptError("检查点形状非法（steps 须为对象、events 须为列表）: %s" % self.path)
+            flag = raw.get("resumed_flag", False)
+            if not isinstance(flag, bool):
+                raise CheckpointCorruptError("检查点形状非法（resumed_flag 须为布尔）: %s" % self.path)
+            self.data = raw
 
     def has(self, step):
         return step in self.data["steps"]
@@ -144,9 +173,11 @@ class Checkpoint:
         with open(self.lock_path, "a+", encoding="utf-8") as lf:
             fcntl.flock(lf, fcntl.LOCK_EX)
             try:
+                payload = dict(self.data)
+                payload["integrity"] = _ckpt_integrity(self.data)
                 tmp = self.path + ".tmp"
                 with open(tmp, "w", encoding="utf-8") as f:
-                    json.dump(self.data, f, ensure_ascii=False)
+                    json.dump(payload, f, ensure_ascii=False)
                 os.replace(tmp, self.path)
             finally:
                 fcntl.flock(lf, fcntl.LOCK_UN)

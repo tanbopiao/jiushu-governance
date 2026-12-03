@@ -562,6 +562,88 @@ class 续跑标志回归(unittest.TestCase):
         self.assertFalse(bool(legacy.get("resumed_flag", False)))
 
 
+class 检查点完整性回归(unittest.TestCase):
+    """v0.1.13 修复回归：断点续跑的信任根不得是裸 JSON。
+
+    旧实现检查点落盘无完整性指纹、无形状校验——伪造检查点步骤
+    （execute/lock/adjudicate/release/criteria）后 resume，_worker 对
+    ckpt.has(step) 无条件信任，六步全跳直接 verify，用伪造数据产出
+    ACCEPTED 验收报告并锁档进玄圭哈希链（复现 repro_jiushu_0343 2/2 HIT）。
+    同仓 L2/L3 快照均有 integrity 校验，检查点这个口漏掉。
+    """
+
+    def _ckpt(self, tmp, tid="t-ckpt-integrity"):
+        old_dir = long_mod.LONG_DIR
+        long_mod.LONG_DIR = tmp
+        try:
+            ckpt = long_mod.Checkpoint(tid)
+            ckpt.data["steps"]["admit"] = {"verdict": "ALLOW"}
+            ckpt.save()
+            return os.path.join(tmp, tid + ".ckpt.json")
+        finally:
+            long_mod.LONG_DIR = old_dir
+
+    def _reload_raises(self, path):
+        tmp = os.path.dirname(path)
+        old_dir = long_mod.LONG_DIR
+        long_mod.LONG_DIR = tmp
+        try:
+            with self.assertRaises(long_mod.CheckpointCorruptError):
+                long_mod.Checkpoint("t-ckpt-integrity")
+        finally:
+            long_mod.LONG_DIR = old_dir
+
+    def test_篡改步骤的检查点被拒绝加载(self):
+        path = self._ckpt(tempfile.mkdtemp())
+        with open(path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        data["steps"]["release"] = {"verdict": "PASS"}  # 伪造终审过审步骤
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False)
+        self._reload_raises(path)
+
+    def test_缺指纹旧格式与畸形形状被拒绝且合法往返不受影响(self):
+        tmp = tempfile.mkdtemp()
+        path = self._ckpt(tmp)
+        # 旧格式裸 JSON（无 integrity）：不受信任，fail-closed
+        with open(path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        data.pop("integrity", None)
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False)
+        self._reload_raises(path)
+        # steps 为列表的畸形形状（指纹重算后仍须被形状闸拒绝）
+        data["steps"] = ["admit"]
+        data["integrity"] = long_mod._ckpt_integrity(data)
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False)
+        self._reload_raises(path)
+        # resumed_flag 非布尔的畸形形状
+        data.pop("integrity", None)
+        data["steps"] = {}
+        data["resumed_flag"] = "yes"
+        data["integrity"] = long_mod._ckpt_integrity(data)
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False)
+        self._reload_raises(path)
+        # 合法检查点 save→load 往返：数据一致，不误杀
+        data.pop("integrity", None)
+        data["resumed_flag"] = False
+        data["integrity"] = long_mod._ckpt_integrity(data)
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False)
+        old_dir = long_mod.LONG_DIR
+        long_mod.LONG_DIR = tmp
+        try:
+            ckpt = long_mod.Checkpoint("t-ckpt-integrity")
+            ckpt.data["steps"]["execute"] = {"summary": "ok"}
+            ckpt.save()
+            ckpt2 = long_mod.Checkpoint("t-ckpt-integrity")
+            self.assertEqual(ckpt2.data["steps"].get("execute"), {"summary": "ok"})
+        finally:
+            long_mod.LONG_DIR = old_dir
+
+
 class 任务定义封印回归(unittest.TestCase):
     """v0.1.8 修复回归：任务定义封印指纹与续跑封印复核。
 
