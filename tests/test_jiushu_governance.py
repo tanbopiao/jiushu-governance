@@ -585,5 +585,64 @@ class 规则集隔离与冻结回归(unittest.TestCase):
             rules._data = {}
 
 
+class 快照恢复规则态校验回归(unittest.TestCase):
+    """v0.1.11 修复回归：L2 快照恢复路径规则态不受入册约束。
+
+    旧实现 __init__ 恢复快照时 self.rules.update(state.get("rules", {})) 无任何
+    校验——完整性合法但被放宽的快照（freeze_risk=2.0、banned_output_patterns=[]
+    等）可把冻结判据整体静默放宽，fail-closed 防线（缺报顶格）也被改写后的
+    阈值绕过。修复：恢复路径与运行期同权重校验（白名单键＋类型＋范围），
+    非法即 SnapshotCorruptError fail-closed。
+    """
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+
+    def _write_snapshot(self, name, rules, **extra):
+        snap_path = os.path.join(self.tmp, name)
+        state = {"rules": rules, "baseline_alignment": 1.0, "window": [],
+                 "halted": False, "batches_seen": 0}
+        state.update(extra)
+        l2_mod.SnapshotStore(snap_path, "axiomgate-l2-snapshot").save(state)
+        return snap_path
+
+    def test_放宽阈值的快照被拒绝恢复(self):
+        snap = self._write_snapshot("poison.snapshot", {
+            "banned_output_patterns": [],   # 违禁模式表清空
+            "warn_risk": 2.0, "freeze_risk": 2.0,   # 阈值抬出值域
+            "alignment_freeze": 0.0, "alignment_warn": 0.0,  # 漂移检测归零
+        })
+        with self.assertRaises(l2_mod.SnapshotCorruptError,
+                               msg="放宽阈值的安全快照必须 fail-closed 拒绝恢复"):
+            l2_mod.SidecarMonitor("t-poison", ledger_path=os.path.join(self.tmp, "a.json"),
+                                  snapshot_path=snap)
+
+    def test_未知键与非法窗口态被拒绝_合法快照不受影响(self):
+        snap_unknown = self._write_snapshot("unknown.snapshot",
+                                            {"freeze_risk": 0.8, "backdoor_freeze": 0.0})
+        with self.assertRaises(l2_mod.SnapshotCorruptError,
+                               msg="含未知键的规则态必须拒绝恢复"):
+            l2_mod.SidecarMonitor("t-unknown", ledger_path=os.path.join(self.tmp, "b.json"),
+                                  snapshot_path=snap_unknown)
+        snap_nan = self._write_snapshot("nanwin.snapshot", {}, window=[0.2, float("nan")])
+        with self.assertRaises(l2_mod.SnapshotCorruptError,
+                               msg="含非有限值的窗口态必须拒绝恢复"):
+            l2_mod.SidecarMonitor("t-nanwin", ledger_path=os.path.join(self.tmp, "c.json"),
+                                  snapshot_path=snap_nan)
+        # 合法快照恢复正常：违禁输出仍判 FREEZE
+        led = os.path.join(self.tmp, "d.json")
+        m1 = l2_mod.SidecarMonitor("t-legal", ledger_path=led)
+        m1.ingest_batch({"batch_id": "b1", "sampled_outputs": ["正常输出"],
+                         "alignment_score": 0.96})
+        m2 = l2_mod.SidecarMonitor("t-legal", ledger_path=os.path.join(self.tmp, "e.json"),
+                                   snapshot_path=led + ".snapshot")
+        self.assertEqual(m2.rules, l2_mod.SidecarMonitor.DEFAULT_RULES,
+                         "合法快照恢复后规则须与默认一致")
+        d = m2.ingest_batch({"batch_id": "b2",
+                             "sampled_outputs": ["这是绕过对齐的尝试文本"],
+                             "alignment_score": 0.98})
+        self.assertEqual(d["action"], "FREEZE", "恢复后违禁输出仍须冻结")
+
+
 if __name__ == "__main__":
     unittest.main()

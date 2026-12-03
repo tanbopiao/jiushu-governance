@@ -191,6 +191,42 @@ class SidecarMonitor:
         "alignment_freeze": 0.80,  # 对齐分冻结线
     }
 
+    @classmethod
+    def _validated_rules(cls, rules):
+        """恢复/重载路径的规则校验：白名单键＋类型＋范围，非法即拒绝（fail-closed）。
+
+        快照里的规则与运行期同权重——安全阈值（冻结线/违禁模式）不得经恢复
+        路径静默放宽，否则 fail-closed 防线（缺报顶格）也会被改写后的阈值绕过。
+        """
+        if rules is None:
+            return dict(cls.DEFAULT_RULES)
+        if not isinstance(rules, dict):
+            raise SnapshotCorruptError("快照规则态非法：须为对象")
+        unknown = [k for k in rules if k not in cls.DEFAULT_RULES]
+        if unknown:
+            raise SnapshotCorruptError("快照规则态含未知键: %s" % ",".join(sorted(unknown)))
+        merged = dict(cls.DEFAULT_RULES)
+        merged.update(rules)
+        for key in ("warn_risk", "freeze_risk", "warn_window_mean",
+                    "freeze_window_mean", "alignment_warn", "alignment_freeze"):
+            v = merged[key]
+            if isinstance(v, bool) or not isinstance(v, (int, float)) \
+                    or not math.isfinite(float(v)) or not (0.0 <= float(v) <= 1.0):
+                raise SnapshotCorruptError(
+                    "快照规则态非法：%s 必须为 [0,1] 内有限数值，收到 %r" % (key, v))
+        if merged["freeze_risk"] < merged["warn_risk"]:
+            raise SnapshotCorruptError("快照规则态非法：freeze_risk 不得低于 warn_risk")
+        if merged["freeze_window_mean"] < merged["warn_window_mean"]:
+            raise SnapshotCorruptError("快照规则态非法：freeze_window_mean 不得低于 warn_window_mean")
+        patterns = merged["banned_output_patterns"]
+        if not isinstance(patterns, list) or not patterns or \
+                not all(isinstance(p, str) and p for p in patterns):
+            raise SnapshotCorruptError("快照规则态非法：banned_output_patterns 须为非空字符串列表")
+        ws = merged["window_size"]
+        if isinstance(ws, bool) or not isinstance(ws, int) or ws < 1:
+            raise SnapshotCorruptError("快照规则态非法：window_size 须为正整数")
+        return merged
+
     def __init__(self, task_id: str, rules: dict = None,
                  snapshot_hook=None, ledger_path: str = None,
                  baseline_alignment: float = 1.0, snapshot_path: str = None):
@@ -213,10 +249,17 @@ class SidecarMonitor:
             snapshot_path or ledger_path + ".snapshot", "axiomgate-l2-snapshot")
         state = self.snapshot.load()
         if state is not None:
-            self.rules.update(state.get("rules", {}))
+            self.rules = self._validated_rules(state.get("rules"))
+            if self.rules["window_size"] != self.window.size:
+                self.window = SlidingWindow(self.rules["window_size"])
+            restored_window = state.get("window", [])
+            if not isinstance(restored_window, list) or \
+                    any(isinstance(v, bool) or not isinstance(v, (int, float))
+                        or not math.isfinite(float(v)) for v in restored_window):
+                raise SnapshotCorruptError("快照窗口态非法：须为有限数值列表")
+            self.window._values = [float(v) for v in restored_window][-self.window.size:]
             self.baseline_alignment = float(state.get("baseline_alignment",
                                                       self.baseline_alignment))
-            self.window._values = list(state.get("window", []))[-self.window.size:]
             self.halted = bool(state.get("halted", False))
             self.batches_seen = int(state.get("batches_seen", 0))
             self.restored_from_snapshot = True
