@@ -75,12 +75,47 @@ class JobLedger:
         # 台账文件本身上，并发时锁随 inode 分裂、临界区重叠，叠加共享 .tmp 路径
         # 会把台账写成两段拼接的废 JSON（自攻坐实，PoC poc_d）。
         self.lock_path = path + ".lock"
+        # v0.1.16：装载期异常留痕（损坏/形状非法/剔除条目数），供调用方观测。
+        self.load_error = None
+
+    def _quarantine(self, reason):
+        """v0.1.16：台账损坏或形状非法时不裸崩也不静默清空——把损坏件
+        改名留证（.corrupt-<短随机>，每次损坏独立留存）后按空台账降级。
+        与本仓 0.1.9 检查点信任根同族（检查点有完整性指纹＋形状闸，台账
+        漏修）；与 sop-retrieval-mcp manifest 损坏处理同口径（保留证据、
+        不静默清空、服务不裸崩）。工位随后 update 找不到任务会 KeyError
+        响亮失败，不会把丢状态伪装成正常。"""
+        try:
+            corrupt = "%s.corrupt-%s" % (self.path, uuid.uuid4().hex[:8])
+            os.replace(self.path, corrupt)
+        except OSError:
+            pass
+        self.load_error = reason
+        return {"jobs": []}
 
     def _load(self):
         if not os.path.exists(self.path) or os.path.getsize(self.path) == 0:
             return {"jobs": []}
-        with open(self.path, "r", encoding="utf-8") as f:
-            return json.load(f)
+        try:
+            with open(self.path, "r", encoding="utf-8") as f:
+                raw = json.load(f)
+        except (ValueError, OSError) as e:
+            return self._quarantine("台账损坏（%s: %s），已留证降级为空台账"
+                                    % (type(e).__name__, e))
+        # v0.1.16：形状闸——顶层须为对象且含 jobs 列表；条目须为含字符串
+        # task_id 的对象，畸形条目剔除留痕不裸崩（0.1.9 检查点形状闸同族）。
+        if not isinstance(raw, dict) or not isinstance(raw.get("jobs"), list):
+            return self._quarantine("台账形状非法（顶层须为对象且含 jobs 列表），已留证降级为空台账")
+        jobs, bad = [], 0
+        for j in raw["jobs"]:
+            if isinstance(j, dict) and isinstance(j.get("task_id"), str):
+                jobs.append(j)
+            else:
+                bad += 1
+        if bad:
+            self.load_error = "剔除 %d 条畸形条目（非对象或缺 task_id）" % bad
+        raw["jobs"] = jobs
+        return raw
 
     def _save(self, data):
         # v0.1.2：临时文件唯一名，杜绝并发写者共用同一 tmp 互相覆写

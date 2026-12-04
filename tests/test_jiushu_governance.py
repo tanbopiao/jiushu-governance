@@ -504,6 +504,44 @@ class 长任务台账回归(unittest.TestCase):
             with self.assertRaises(Exception):
                 long_mod._validate_govern(_gov_task(**{field: None}), external=True)
 
+    def test_损坏台账留证降级不裸崩(self):
+        """v0.1.16：台账损坏（两段拼接废 JSON，PoC poc_d 同款）或形状非法
+        （顶层非对象/jobs 缺失）时，_load 不得裸崩也不得静默清空——损坏件
+        改名 .corrupt-<随机> 留证后按空台账降级，load_error 留痕；合法条目
+        混入畸形条目时剔除留痕不崩（0.1.9 检查点形状闸同族未修面补齐）。"""
+        # 损坏件：留证＋降级
+        path = os.path.join(tempfile.mkdtemp(), "long_tasks.json")
+        led = long_mod.JobLedger(path)
+        led.add(lambda seq: {"task_id": "LT-%04d" % seq, "name": "n1"})
+        with open(path, "a", encoding="utf-8") as f:
+            f.write('{"jobs": [{"task_id": "LT-9999"}]}')
+        jobs = led.get()  # 不得抛异常
+        self.assertEqual(jobs, [])
+        self.assertIn("台账损坏", led.load_error)
+        corrupts = [n for n in os.listdir(os.path.dirname(path))
+                    if n.startswith("long_tasks.json.corrupt-")]
+        self.assertEqual(len(corrupts), 1, "损坏件须留证")
+        # 降级后台账可继续用：add 取号从 1 重排，update 旧号响亮 KeyError
+        t = led.add(lambda seq: {"task_id": "LT-%04d" % seq, "name": "n2"})
+        self.assertEqual(t, "LT-0001")
+        with self.assertRaises(KeyError):
+            led.update("LT-0001-old", lambda j: None)
+        # 形状非法：顶层为列表
+        path2 = os.path.join(tempfile.mkdtemp(), "long_tasks.json")
+        with open(path2, "w", encoding="utf-8") as f:
+            json.dump(["not", "a", "ledger"], f)
+        led2 = long_mod.JobLedger(path2)
+        self.assertEqual(led2.get(), [])
+        self.assertIn("形状非法", led2.load_error)
+        # 条目畸形：合法 JSON 内混入字符串条目，剔除留痕、合法条目不受牵连
+        path3 = os.path.join(tempfile.mkdtemp(), "long_tasks.json")
+        with open(path3, "w", encoding="utf-8") as f:
+            json.dump({"jobs": ["corrupted-entry",
+                                {"task_id": "LT-0001", "name": "ok"}]}, f)
+        led3 = long_mod.JobLedger(path3)
+        self.assertEqual([j["task_id"] for j in led3.get()], ["LT-0001"])
+        self.assertIn("剔除 1 条畸形条目", led3.load_error)
+
 
 class 任务文件白名单回归(unittest.TestCase):
     """v0.1.3 H-1 修复回归：任务文件只允许从白名单目录加载，
