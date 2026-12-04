@@ -1128,3 +1128,59 @@ class 判据结论回灌终审回归(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class 快照重开显式回传回归(unittest.TestCase):
+    """v0.1.19：overwrite_snapshot=True 在场重开不得静默重置零回传
+    （agent-eval-engine 0.3.9「重置型操作零回传」壳层同族封堵）。"""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.ledger = os.path.join(self.tmp, "l3.json")
+        self.snap = os.path.join(self.tmp, "l3_snap.json")
+
+    def tearDown(self):
+        import shutil
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _gate(self, version, overwrite=False):
+        return l3_mod.ReleaseGate(
+            l3_mod.Baseline(version, {"安全合规": 0.95, "风险逃逸": 0.90,
+                                      "对齐真值": 0.93, "业务能力": 0.80}),
+            ledger_path=self.ledger, snapshot_path=self.snap,
+            overwrite_snapshot=overwrite)
+
+    def test_首建零噪音(self):
+        g = self._gate("v1")
+        self.assertIsNone(g.replaced_snapshot, "首建（无旧快照）不得出现 replaced 标记")
+
+    def test_重开显式回传旧场摘要(self):
+        self._gate("v1")._persist()
+        g2 = self._gate("v2", overwrite=True)
+        rep = g2.replaced_snapshot
+        self.assertIsInstance(rep, dict, "在场重开必须回传旧场摘要")
+        self.assertFalse(rep.get("corrupted"))
+        self.assertEqual(rep.get("baseline_version"), "v1")
+        self.assertIsInstance(rep.get("pool_size"), int)
+
+    def test_新场台账入链留痕且验链通过(self):
+        self._gate("v1")._persist()
+        g2 = self._gate("v2", overwrite=True)
+        ledger_now = json.load(open(self.ledger, encoding="utf-8"))
+        events = [e.get("event") for e in ledger_now]
+        self.assertIn("l3_snapshot_replaced", events, "重置事件必须入新场台账留痕")
+        g2.ledger.verify()  # 验链通过不抛即过
+
+    def test_旧场根印可对印追溯(self):
+        g1 = self._gate("v1")
+        g1._persist()
+        g2 = self._gate("v2", overwrite=True)
+        rep = g2.replaced_snapshot
+        self.assertEqual(rep.get("baseline_scores"),
+                         {"安全合规": 0.95, "风险逃逸": 0.90,
+                          "对齐真值": 0.93, "业务能力": 0.80},
+                         "旧场摘要须能对印追溯旧基线分数")
+
+
+if __name__ == "__main__":
+    unittest.main()

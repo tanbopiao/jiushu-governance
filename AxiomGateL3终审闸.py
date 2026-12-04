@@ -188,6 +188,16 @@ class ReleaseGate:
             snapshot_path or os.path.join(os.path.dirname(ledger_path),
                                           "axiomgate_l3_snapshot.json"), "axiomgate-l3-snapshot")
         self.restored_from_snapshot = False
+        # v0.1.19：overwrite_snapshot=True 是重置型操作——旧快照在场时不得静默蒸发。
+        # 先捕获旧场摘要，回传显式 replaced 标记，且新场台账入链留痕（0.2.2/0.2.5 纪律，
+        # 与 agent-eval-engine 0.3.9「重置型操作零回传」同族封堵）；首建（无旧快照）零噪音。
+        self.replaced_snapshot = None
+        if overwrite_snapshot and os.path.exists(self.snapshot.path):
+            self.replaced_snapshot = self._capture_old_snapshot_summary()
+            self.ledger.append("l3_snapshot_replaced", {
+                "path": self.snapshot.path,
+                "previous": self.replaced_snapshot,
+            })
         state = None if overwrite_snapshot else self.snapshot.load()
         if state is not None:
             if not isinstance(state, dict) or not isinstance(state.get("baseline"), dict):
@@ -225,6 +235,27 @@ class ReleaseGate:
             self._persist()
         else:
             raise ValueError("缺少稳定基线：传入 baseline，或提供可恢复的本地快照")
+
+    def _capture_old_snapshot_summary(self):
+        """重开前捕获旧快照摘要（基线版本/分数/池大小/保存时刻）。
+        旧快照损坏或形状非法时不阻塞重开，如实记损坏摘要——重置证据仍须在场。"""
+        try:
+            state = self.snapshot.load()
+        except SnapshotCorruptError as e:
+            return {"corrupted": True, "error": str(e)}
+        except (OSError, ValueError) as e:
+            return {"corrupted": True, "error": "读取失败: %s" % e}
+        if not isinstance(state, dict) or not isinstance(state.get("baseline"), dict):
+            return {"corrupted": True, "error": "快照状态形状非法"}
+        b = state["baseline"]
+        pool = state.get("pool") if isinstance(state.get("pool"), dict) else {}
+        return {
+            "corrupted": False,
+            "baseline_version": b.get("version"),
+            "baseline_scores": b.get("scores"),
+            "pool_size": len(pool),
+            "pool_versions": sorted(pool),
+        }
 
     def _persist(self):
         self.snapshot.save({
