@@ -487,8 +487,8 @@ class 长任务台账回归(unittest.TestCase):
     def test_锁内取号不撞号(self):
         path = os.path.join(tempfile.mkdtemp(), "long_tasks.json")
         led = long_mod.JobLedger(path)
-        t1 = led.add(lambda seq: {"task_id": "LT-%04d" % seq, "name": "n1"})
-        t2 = led.add(lambda seq: {"task_id": "LT-%04d" % seq, "name": "n2"})
+        t1 = led.add(lambda seq: {"task_id": "LT-%04d" % seq, "name": "n1", "status": "QUEUED", "submitted_at": 1.0})
+        t2 = led.add(lambda seq: {"task_id": "LT-%04d" % seq, "name": "n2", "status": "QUEUED", "submitted_at": 1.0})
         self.assertEqual(t1, "LT-0001")
         self.assertEqual(t2, "LT-0002")
         self.assertEqual(len(led.get()), 2)
@@ -512,7 +512,7 @@ class 长任务台账回归(unittest.TestCase):
         # 损坏件：留证＋降级
         path = os.path.join(tempfile.mkdtemp(), "long_tasks.json")
         led = long_mod.JobLedger(path)
-        led.add(lambda seq: {"task_id": "LT-%04d" % seq, "name": "n1"})
+        led.add(lambda seq: {"task_id": "LT-%04d" % seq, "name": "n1", "status": "QUEUED", "submitted_at": 1.0})
         with open(path, "a", encoding="utf-8") as f:
             f.write('{"jobs": [{"task_id": "LT-9999"}]}')
         jobs = led.get()  # 不得抛异常
@@ -522,7 +522,7 @@ class 长任务台账回归(unittest.TestCase):
                     if n.startswith("long_tasks.json.corrupt-")]
         self.assertEqual(len(corrupts), 1, "损坏件须留证")
         # 降级后台账可继续用：add 取号从 1 重排，update 旧号响亮 KeyError
-        t = led.add(lambda seq: {"task_id": "LT-%04d" % seq, "name": "n2"})
+        t = led.add(lambda seq: {"task_id": "LT-%04d" % seq, "name": "n2", "status": "QUEUED", "submitted_at": 1.0})
         self.assertEqual(t, "LT-0001")
         with self.assertRaises(KeyError):
             led.update("LT-0001-old", lambda j: None)
@@ -537,10 +537,102 @@ class 长任务台账回归(unittest.TestCase):
         path3 = os.path.join(tempfile.mkdtemp(), "long_tasks.json")
         with open(path3, "w", encoding="utf-8") as f:
             json.dump({"jobs": ["corrupted-entry",
-                                {"task_id": "LT-0001", "name": "ok"}]}, f)
+                                {"task_id": "LT-0001", "name": "ok", "status": "DONE", "submitted_at": 1.0}]}, f)
         led3 = long_mod.JobLedger(path3)
         self.assertEqual([j["task_id"] for j in led3.get()], ["LT-0001"])
         self.assertIn("剔除 1 条畸形条目", led3.load_error)
+
+
+class 持久化装载防线回归(unittest.TestCase):
+    """v0.1.17 修复回归：同仓持久化文件装载防线逐口核对。
+
+    0.1.16 给台账补了损坏处理，但同仓检查点与台账读路径同族漏修——
+    ① 检查点文件本身损坏（半截 JSON）时 Checkpoint 裸 json.load 裸崩
+    JSONDecodeError，resume 在父进程入口裸崩零留痕（0.1.9 信任根校验
+    在装载成功之后，装载本身无防线）；② 台账条目级闸只验 task_id，
+    缺 submitted_at 的畸形条目让 status 口裸崩 KeyError；③ _worker
+    兜底留痕路径 ledger.get(task_id)[0] 在台账降级为空后 IndexError
+    被吞、fail_loud 不可达（兜底注释当已留痕同族）。
+    （复现 repro_jiushu_1843 修复前 4/4 HIT，修复后全封堵。）
+    """
+
+    def test_损坏检查点响亮拒绝不裸崩(self):
+        """检查点文件损坏（半截 JSON/磁盘截断同型）统一转
+        CheckpointCorruptError 响亮拒绝，不裸崩 JSONDecodeError。"""
+        tmp = tempfile.mkdtemp()
+        old_dir = long_mod.LONG_DIR
+        long_mod.LONG_DIR = tmp
+        try:
+            path = os.path.join(tmp, "t-ckpt-damaged.ckpt.json")
+            with open(path, "w", encoding="utf-8") as f:
+                f.write('{"steps": {"admit": 1}, "ev')  # 半截 JSON
+            with self.assertRaises(long_mod.CheckpointCorruptError):
+                long_mod.Checkpoint("t-ckpt-damaged")
+            # 合法往返不受影响
+            ckpt = long_mod.Checkpoint("t-ckpt-ok")
+            ckpt.data["steps"]["admit"] = {"verdict": "ALLOW"}
+            ckpt.save()
+            reloaded = long_mod.Checkpoint("t-ckpt-ok")
+            self.assertEqual(reloaded.data["steps"]["admit"], {"verdict": "ALLOW"})
+        finally:
+            long_mod.LONG_DIR = old_dir
+
+    def test_损坏检查点resume入口响亮拒绝(self):
+        """resume 在父进程直接装载检查点——损坏件须响亮拒绝而非裸崩。"""
+        tmp = tempfile.mkdtemp()
+        old_dir = long_mod.LONG_DIR
+        old_ledger = long_mod.LEDGER_PATH  # v0.1.17：LEDGER_PATH 为模块级常量，不随 LONG_DIR 派生
+        long_mod.LONG_DIR = tmp
+        long_mod.LEDGER_PATH = os.path.join(tmp, "long_tasks.json")
+        try:
+            led = long_mod.JobLedger()
+            led.add(lambda seq: {"task_id": "LT-0001", "name": "n", "source": "in-process",
+                                 "status": "INTERRUPTED", "submitted_at": 1.0,
+                                 "heartbeat": 0, "ckpt_step": "", "progress": "",
+                                 "timeout": 30.0, "asset_ref": "", "report_ref": "",
+                                 "error": "", "finished_at": None})
+            with open(os.path.join(tmp, "LT-0001.ckpt.json"), "w",
+                      encoding="utf-8") as f:
+                f.write("{截断")
+            with self.assertRaises(long_mod.CheckpointCorruptError):
+                long_mod.resume("LT-0001")
+        finally:
+            long_mod.LONG_DIR = old_dir
+            long_mod.LEDGER_PATH = old_ledger
+
+    def test_缺submitted_at畸形条目被剔除留痕status不裸崩(self):
+        """条目级闸补齐读路径直下标字段：缺 submitted_at 的畸形条目
+        （合法 JSON、0.1.16 闸放过）不再让 status 裸崩 KeyError。"""
+        path = os.path.join(tempfile.mkdtemp(), "long_tasks.json")
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump({"jobs": [{"task_id": "LT-0001", "name": "n", "status": "DONE"}]}, f)
+        led = long_mod.JobLedger(path)
+        self.assertEqual(led.get(), [])  # 畸形条目剔除
+        self.assertIn("剔除 1 条畸形条目", led.load_error)  # 留痕
+        # 合法条目不受牵连：合法与畸形混排时合法条目保留
+        path2 = os.path.join(tempfile.mkdtemp(), "long_tasks.json")
+        with open(path2, "w", encoding="utf-8") as f:
+            json.dump({"jobs": [
+                {"task_id": "LT-0001", "name": "ok", "status": "DONE",
+                 "submitted_at": 1.0},
+                {"task_id": "LT-0002", "name": "bad"}]}, f)
+        led2 = long_mod.JobLedger(path2)
+        self.assertEqual([j["task_id"] for j in led2.get()], ["LT-0001"])
+        self.assertIn("剔除 1 条畸形条目", led2.load_error)
+
+    def test_兜底留痕路径空台账不再自崩(self):
+        """台账降级为空后 get 返回空列表，兜底留痕表达式不得 IndexError
+        自崩（旧写法 [0] 被外层 except 吞掉、fail_loud 不可达）。"""
+        led = long_mod.JobLedger(os.path.join(tempfile.mkdtemp(), "long_tasks.json"))
+        jobs = led.get("LT-0001")
+        self.assertEqual(jobs, [])
+        # 新守卫表达式语义：空台账（无在案 FAILED 记录）一律尝试留痕
+        self.assertTrue(not jobs or jobs[0].get("status") != "FAILED")
+        # 旧崩溃模式从源码移除，防空回归
+        with open(long_mod.__file__, encoding="utf-8") as f:
+            src = f.read()
+        self.assertNotIn('ledger.get(task_id)[0]["status"]', src)
+        self.assertIn("if not jobs or jobs[0].get", src)
 
 
 class 任务文件白名单回归(unittest.TestCase):

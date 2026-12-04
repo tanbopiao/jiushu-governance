@@ -108,12 +108,21 @@ class JobLedger:
             return self._quarantine("台账形状非法（顶层须为对象且含 jobs 列表），已留证降级为空台账")
         jobs, bad = [], 0
         for j in raw["jobs"]:
-            if isinstance(j, dict) and isinstance(j.get("task_id"), str):
+            # v0.1.17：条目级闸补齐读路径直下标字段——status/reap_stale/resume
+            # 直接取 submitted_at/name/status，0.1.16 只闸 task_id 一项，缺
+            # submitted_at 的畸形条目（合法 JSON、过闸）让 status 口裸崩
+            # KeyError。畸形条目剔除留痕不裸崩，口径与 0.1.16 一致。
+            if isinstance(j, dict) and isinstance(j.get("task_id"), str) \
+                    and isinstance(j.get("submitted_at"), (int, float)) \
+                    and not isinstance(j.get("submitted_at"), bool) \
+                    and isinstance(j.get("name"), str) \
+                    and isinstance(j.get("status"), str):
                 jobs.append(j)
             else:
                 bad += 1
         if bad:
-            self.load_error = "剔除 %d 条畸形条目（非对象或缺 task_id）" % bad
+            self.load_error = ("剔除 %d 条畸形条目（非对象或缺 task_id/"
+                               "submitted_at/name/status）" % bad)
         raw["jobs"] = jobs
         return raw
 
@@ -182,8 +191,18 @@ class Checkpoint:
         self.data = {"steps": {}, "events": [], "artifact": None, "start_ts": None,
                      "resumed_flag": False}  # v0.1.3：旧检查点无该键按 False 兼容
         if os.path.exists(self.path):
-            with open(self.path, "r", encoding="utf-8") as f:
-                raw = json.load(f)
+            # v0.1.17：装载本身先于信任根校验——文件损坏（半截 JSON、磁盘故障
+            # 截断）时裸 json.load 直接抛 JSONDecodeError/OSError，resume 在
+            # 父进程入口裸崩零留痕（0.1.16 台账 _quarantine 同族漏修：同一仓
+            # 内持久化文件装载防线须逐口核对，修一处不等于全族免疫）。损坏
+            # 检查点按不受信任处理，统一转 CheckpointCorruptError 响亮拒绝。
+            try:
+                with open(self.path, "r", encoding="utf-8") as f:
+                    raw = json.load(f)
+            except (ValueError, OSError) as e:
+                raise CheckpointCorruptError(
+                    "检查点文件损坏（%s: %s），不受信任，请重新派发任务: %s"
+                    % (type(e).__name__, e, self.path))
             # v0.1.9：断点续跑的信任根不得是裸 JSON——检查点决定七步链哪些步
             # 被跳过，与 L2/L3 快照同权重。落盘带完整性指纹，加载缺指纹（旧
             # 格式或被剥离）或指纹失合（被篡改/损坏）一律 fail-closed 拒绝，
@@ -456,7 +475,13 @@ def _worker(task_id, task, source=None):
             # 零留痕把任务晾在 RUNNING 等心跳逾刻误标「失联」。已 FAILED 的
             # （如 execute 重试路径已留痕）不重复记账。
             try:
-                if ledger.get(task_id)[0]["status"] != "FAILED":
+                # v0.1.17：兜底留痕路径自身防崩——台账被降级清空后 get 返回
+                # 空列表，旧写法 [0] 直接 IndexError 被本层 except 吞掉，
+                # fail_loud 不可达、任务晾 RUNNING（兜底注释声称留痕但留痕
+                # 路径自身可崩，「兜底注释当已留痕」同族）。无在案 FAILED
+                # 记录（含空台账）一律尝试留痕。
+                jobs = ledger.get(task_id)
+                if not jobs or jobs[0].get("status") != "FAILED":
                     fail_loud(step, e)
             except Exception:
                 pass
