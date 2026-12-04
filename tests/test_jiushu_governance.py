@@ -1184,3 +1184,84 @@ class 快照重开显式回传回归(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class 损坏链装载隔离回归(unittest.TestCase):
+    """v0.1.20：HashLedger 半截链装载裸崩 → 损坏隔离＋留证＋入链＋status 读出口；
+    SnapshotStore 半截 JSON 统一 SnapshotCorruptError。constraint-runtime 0.8.0 同族。"""
+
+    def _truncate(self, path):
+        with open(path, "r", encoding="utf-8") as f:
+            raw = f.read()
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(raw[: len(raw) // 2])
+
+    def _assert_isolated(self, mod, ledger_cls=True):
+        tmp = tempfile.mkdtemp(prefix="jiushu_corrupt_")
+        path = os.path.join(tmp, "chain.json")
+        led = mod.HashLedger(path)
+        led.append("E1", {"x": 1})
+        led.append("E2", {"x": 2})
+        self._truncate(path)
+        # 装载损坏链不裸崩
+        led2 = mod.HashLedger(path)
+        # 损坏文件备份留证（带时戳名，不覆盖）
+        self.assertTrue(led2.corrupt_backup and os.path.exists(led2.corrupt_backup),
+                        "损坏链必须备份留证")
+        self.assertIn(".corrupt-", led2.corrupt_backup)
+        # 损坏事实入链且验链通过
+        events = [e.get("event") for e in led2._entries]
+        self.assertIn("CHAIN_CORRUPT_ISOLATED", events, "损坏事实必须入链")
+        led2.verify()
+        # status 读出口可见
+        st = led2.status()
+        self.assertTrue(st["corrupt_isolated"])
+        self.assertEqual(st["corrupt_backup"], led2.corrupt_backup)
+        # 后续追加照常工作
+        led2.append("E3", {"x": 3})
+        self.assertEqual(led2.status()["chain_length"], 2)
+        return tmp
+
+    def test_L1损坏链装载不裸崩且隔离留证入链(self):
+        import AxiomGateL1准入闸 as l1
+        self._assert_isolated(l1)
+
+    def test_L2损坏链装载不裸崩且隔离留证入链(self):
+        import AxiomGateL2过程监控闸 as l2
+        self._assert_isolated(l2)
+
+    def test_L3损坏链装载不裸崩且隔离留证入链(self):
+        import AxiomGateL3终审闸 as l3
+        self._assert_isolated(l3)
+
+    def test_同秒两次损坏备份不撞名(self):
+        import AxiomGateL3终审闸 as l3
+        tmp = tempfile.mkdtemp(prefix="jiushu_corrupt2_")
+        path = os.path.join(tmp, "chain.json")
+        backups = []
+        for _ in range(2):
+            led = l3.HashLedger(path)
+            led.append("E1", {})
+            self._truncate(path)
+            led2 = l3.HashLedger(path)
+            backups.append(led2.corrupt_backup)
+        self.assertNotEqual(backups[0], backups[1], "同秒两次损坏备份不得撞名")
+
+    def test_L2快照半截JSON统一SnapshotCorruptError(self):
+        import AxiomGateL2过程监控闸 as l2
+        tmp = tempfile.mkdtemp(prefix="jiushu_snap_")
+        snap = l2.SnapshotStore(os.path.join(tmp, "snap.json"), "monitor")
+        snap.save({"batches_seen": 3})
+        self._truncate(snap.path)
+        with self.assertRaises(l2.SnapshotCorruptError,
+                               msg="半截快照须统一损坏语义，不得裸崩 JSONDecodeError"):
+            snap.load()
+
+    def test_完好链装载零噪音(self):
+        import AxiomGateL3终审闸 as l3
+        tmp = tempfile.mkdtemp(prefix="jiushu_clean_")
+        path = os.path.join(tmp, "chain.json")
+        l3.HashLedger(path).append("E1", {})
+        led2 = l3.HashLedger(path)
+        self.assertIsNone(led2.corrupt_backup)
+        self.assertFalse(led2.status()["corrupt_isolated"])
