@@ -45,7 +45,7 @@ if JIUSHU_HOME not in sys.path:
     sys.path.insert(0, JIUSHU_HOME)
 os.chdir(JIUSHU_HOME)
 
-from 九枢长任务 import _selftest, status, submit, resume  # noqa: E402
+from 九枢长任务 import _selftest, status, submit, resume, ledger_notice  # noqa: E402
 # v0.1.3（I-3 卫生修复）：移除指向不存在 memory-machine/ 目录的死路径插入，
 # memory_machine 实际位于仓库根，由 JIUSHU_HOME 兜底导入。
 import memory_machine as mm                              # noqa: E402
@@ -73,15 +73,21 @@ def task_submit(source: str = "prod") -> str:
     <JIUSHU_HOME>/tasks/（或 JIUSHU_TASKS_DIR）下的文件（v0.1.3 H-1 修复），
     白名单外路径在模块执行前即拒收。"""
     task_id = submit(source)
-    return json.dumps({"submitted": task_id}, ensure_ascii=False)
+    # v0.1.18：派发回传携带台账装载留痕——台账曾被隔离降级时取号会从
+    # LT-0001 重排，操作者须能看见这一事实而不是拿到一个「看似正常」的号。
+    return json.dumps({"submitted": task_id, "ledger_notice": ledger_notice()},
+                      ensure_ascii=False)
 
 
 @mcp.tool()
 def task_status(task_id: str = "") -> str:
     """查询长任务进度：全部任务或指定任务号的进度（n/7）、当前步、耗时、
-    产物号与错误信息。工位失联会被如实标注为 INTERRUPTED，可续跑。"""
+    产物号与错误信息。工位失联会被如实标注为 INTERRUPTED，可续跑。
+    回传携带台账装载留痕（v0.1.18）：台账损坏隔离降级或条目被剔除时，
+    操作者可分辨「从无任务」与「台账被毁/条目被剔」。"""
     jobs = status(task_id or None)
-    return json.dumps({"jobs": jobs}, ensure_ascii=False)
+    return json.dumps({"jobs": jobs, "ledger_notice": ledger_notice()},
+                      ensure_ascii=False)
 
 
 @mcp.tool()
@@ -89,6 +95,7 @@ def task_resume(task_id: str, force: bool = False) -> str:
     """断点续跑：从检查点续跑指定任务，已完成步骤不重跑（留痕不重复）。
     force 仅在工位已确认失联时使用；活工位强制续跑会被拒绝。"""
     result = resume(task_id, force=force)
+    result["ledger_notice"] = ledger_notice()  # v0.1.18：续跑回传携带装载留痕
     return json.dumps(result, ensure_ascii=False)
 
 

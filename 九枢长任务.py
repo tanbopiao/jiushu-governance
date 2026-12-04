@@ -680,6 +680,26 @@ def resume(task_id, force=False):
     return {"task_id": task_id, "resumed": True, "from_step": job.get("ckpt_step", "")}
 
 
+def ledger_notice():
+    """v0.1.18：台账装载留痕统一出口——load_error 有写须有读。
+
+    0.1.16/0.1.17 给台账补了损坏留证降级与畸形条目剔除留痕（注释称
+    「供调用方观测」），但 status()/resume() 每次新建实例装载后把留痕
+    丢在实例属性里，全仓零读路径——留痕写了没人读等于没留痕
+    （sop-retrieval-mcp 0.1.16 registry_notice 同族）。本出口重装载一次
+    并回传留痕与损坏留证文件清单，操作者可分辨「从无任务」与
+    「台账被毁/条目被剔」。"""
+    ledger = JobLedger()
+    ledger._load()
+    evidence = []
+    ledger_dir = os.path.dirname(ledger.path)
+    base = os.path.basename(ledger.path)
+    if os.path.isdir(ledger_dir):
+        evidence = sorted(n for n in os.listdir(ledger_dir)
+                          if n.startswith(base + ".corrupt-"))
+    return {"load_error": ledger.load_error, "corrupt_evidence": evidence}
+
+
 # ---------------------------------------------------------------------------
 # 内建生产件与自测
 # ---------------------------------------------------------------------------

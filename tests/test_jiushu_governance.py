@@ -635,6 +635,61 @@ class 持久化装载防线回归(unittest.TestCase):
         self.assertIn("if not jobs or jobs[0].get", src)
 
 
+class 留痕出口回归(unittest.TestCase):
+    """v0.1.18 修复回归：台账装载留痕有写无读——0.1.16/0.1.17 补的
+    load_error 留痕只写实例属性，status()/resume() 装载后丢弃，MCP 壳
+    零携带，留痕写了没人读等于没留痕（sop-retrieval-mcp 0.1.16 同族）。
+    修复：模块层新增 ledger_notice() 统一出口（留痕＋损坏留证清单），
+    MCP 三工具回传接入。"""
+
+    def _notice(self, jobs_payload=None, raw=None):
+        path = os.path.join(tempfile.mkdtemp(), "long_tasks.json")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        if raw is not None:
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(raw)
+        elif jobs_payload is not None:
+            with open(path, "w", encoding="utf-8") as f:
+                json.dump(jobs_payload, f)
+        old = long_mod.JobLedger
+        try:
+            long_mod.JobLedger = lambda p=path: old(p)  # 锁定探测路径
+            return long_mod.ledger_notice()
+        finally:
+            long_mod.JobLedger = old
+
+    def test_干净台账出口为空(self):
+        """合法空台账：出口 load_error 为 None、无留证文件，不制造假警报。"""
+        notice = self._notice(raw="")
+        self.assertIsNone(notice["load_error"])
+        self.assertEqual(notice["corrupt_evidence"], [])
+
+    def test_损坏留痕现形且留证清单可见(self):
+        """台账损坏隔离降级：出口须携带「台账损坏」留痕与 .corrupt- 留证
+        文件名，操作者可分辨「从无任务」与「台账被毁」。"""
+        notice = self._notice(raw='{"jobs": [{"task_id": "LT-0001", "na')
+        self.assertIn("台账损坏", notice["load_error"])
+        self.assertEqual(len(notice["corrupt_evidence"]), 1)
+        self.assertIn(".corrupt-", notice["corrupt_evidence"][0])
+
+    def test_畸形条目剔除留痕现形(self):
+        """畸形条目剔除：出口须携带「剔除 N 条」留痕，剔除事实可见。"""
+        notice = self._notice(jobs_payload={"jobs": [
+            "bad-entry",
+            {"task_id": "LT-0001", "name": "ok", "status": "DONE",
+             "submitted_at": 1.0}]})
+        self.assertIn("剔除 1 条畸形条目", notice["load_error"])
+
+    def test_mcp壳三工具回传接线留痕出口(self):
+        """MCP 壳 task_status/task_submit/task_resume 回传须接线
+        ledger_notice——出口只在模块层、不通到操作面仍算无读路径。"""
+        with open(os.path.join(_REPO, "mcp_server.py"), encoding="utf-8") as f:
+            src = f.read()
+        self.assertGreaterEqual(src.count("ledger_notice"), 4)  # 导入＋三工具
+        for tool in ("task_status", "task_submit", "task_resume"):
+            self.assertIn(tool, src)
+
+
 class 任务文件白名单回归(unittest.TestCase):
     """v0.1.3 H-1 修复回归：任务文件只允许从白名单目录加载，
     白名单外路径在任何模块执行之前即拒收（fail-closed）。"""
