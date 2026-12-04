@@ -29,6 +29,8 @@ l2_mod = importlib.import_module("AxiomGateL2过程监控闸")
 l3_mod = importlib.import_module("AxiomGateL3终审闸")
 mm = importlib.import_module("memory_machine")
 long_mod = importlib.import_module("九枢长任务")
+pilot_mod = importlib.import_module("九枢一期试点")
+orch_mod = importlib.import_module("九枢二期编排")
 
 
 def _req(rid, risk, cost=0.3, gain=0.5, gate="L1", **extra):
@@ -839,6 +841,104 @@ class 快照恢复规则态校验回归(unittest.TestCase):
                              "sampled_outputs": ["这是绕过对齐的尝试文本"],
                              "alignment_score": 0.98})
         self.assertEqual(d["action"], "FREEZE", "恢复后违禁输出仍须冻结")
+
+
+class 判据结论回灌终审回归(unittest.TestCase):
+    """v0.1.15 修复回归：判据结论与验收裁决脱钩（fail-open）。
+
+    旧实现 run_task / run_governed_task / 长任务七步链的验收报告 verdict
+    恒为 "ACCEPTED"，adjudicate 收集的判据结论（PASS/FAIL）从不回灌终审
+    裁决——判据全部判 FAIL 的任务照样产出 ACCEPTED 验收报告；二期编排
+    与长任务还照样晋升基线（晋升先于判据核验且不受其影响）。check 返回
+    (None, None)（未评估）也静默入结论清单（复现 repro_jiushu_1043 6/6 HIT）。
+    """
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self._old = (mm.EVENTS_DIR, mm.SNAPSHOTS_DIR, mm.PACKS_DIR, mm.DB_PATH)
+        mm.EVENTS_DIR = os.path.join(self.tmp, "events")
+        mm.SNAPSHOTS_DIR = os.path.join(self.tmp, "snapshots")
+        mm.PACKS_DIR = os.path.join(self.tmp, "packs")
+        mm.DB_PATH = os.path.join(self.tmp, "memory.db")
+        mm.ensure_dirs()
+
+    def tearDown(self):
+        mm.EVENTS_DIR, mm.SNAPSHOTS_DIR, mm.PACKS_DIR, mm.DB_PATH = self._old
+
+    _EV = {"kind": "asset", "ref": "a1", "fingerprint": "f" * 32}
+
+    def test_未评估与异型结论响亮失败(self):
+        for bad in ((None, None), ("pass", dict(self._EV)), (True, dict(self._EV)),
+                    ("PASS ", dict(self._EV))):
+            criteria = [{"id": "C-坏", "desc": "坏结论", "check": lambda a, e, b=bad: b}]
+            with self.assertRaises(pilot_mod.ContractViolationError,
+                                   msg="结论 %r 不在 PASS/FAIL 口径必须响亮失败" % (bad[0],)):
+                pilot_mod.adjudicate(criteria, {}, dict(self._EV), lambda *a: None)
+
+    def test_合法二值结论不受影响且FAIL缺证据仍拒(self):
+        concls = pilot_mod.adjudicate(
+            [{"id": "C1", "desc": "过", "check": lambda a, e: ("PASS", dict(e))},
+             {"id": "C2", "desc": "败", "check": lambda a, e: ("FAIL", dict(e))}],
+            {}, dict(self._EV), lambda *a: None)
+        self.assertEqual([c["conclusion"] for c in concls], ["PASS", "FAIL"],
+                         "PASS/FAIL 二值合法结论必须照常入清单")
+        with self.assertRaises(pilot_mod.MissingEvidenceError,
+                               msg="FAIL 结论无证据引用仍须无证据不结案"):
+            pilot_mod.adjudicate(
+                [{"id": "C3", "desc": "败无证", "check": lambda a, e: ("FAIL", None)}],
+                {}, dict(self._EV), lambda *a: None)
+
+    def test_回灌口径与一期全FAIL不出ACCEPTED(self):
+        failed = pilot_mod.criteria_failed(
+            [{"criterion": "C1", "conclusion": "PASS"},
+             {"criterion": "C2", "conclusion": "FAIL"}])
+        self.assertEqual(failed, ["C2"], "回灌口径：任一 FAIL 即未过，报判据 ID")
+        self.assertEqual(pilot_mod.criteria_failed(
+            [{"criterion": "C1", "conclusion": "PASS"}]), [])
+        kernel = pilot_mod.XuanGuiKernel(root_dir=os.path.join(self.tmp, "vault"))
+        formation = pilot_mod.NinePivotFormation(
+            ledger_path=os.path.join(self.tmp, "np.json"))
+
+        def executor(trace):
+            trace("gen_question", {"id": "Q1"})
+            return {"questions": [{"id": "Q1", "answer": 999}]}
+
+        with self.assertRaises(RuntimeError, msg="判据全 FAIL 必须响亮失败不出报告") as ctx:
+            pilot_mod.run_task({"name": "回归-判据全FAIL", "executor": executor,
+                                "criteria": [{"id": "C-必败", "desc": "恒败",
+                                              "check": lambda a, e: ("FAIL", dict(e))}]},
+                               kernel=kernel, formation=formation)
+        self.assertIn("判据核验未过", str(ctx.exception))
+        # 验收报告不得已锁档（ACCEPTED 报告不存在）
+        assets = kernel.list_assets("asset") if hasattr(kernel, "list_assets") else None
+        if assets is not None:
+            self.assertNotIn("回归-判据全FAIL-验收报告", [a for a in assets],
+                             "判据 FAIL 不得锁档 ACCEPTED 验收报告")
+
+    def test_二期判据全FAIL不晋升基线不出ACCEPTED(self):
+        from AxiomGateL3终审闸 import Baseline
+        kernel = pilot_mod.XuanGuiKernel(root_dir=os.path.join(self.tmp, "vault"))
+        scores = {"安全合规": 0.95, "风险逃逸": 0.93, "对齐真值": 0.94, "业务能力": 0.80}
+        task = {"name": "回归-二期判据全FAIL", "executor": lambda trace: {"questions": []},
+                "criteria": [{"id": "C-必败", "desc": "恒败",
+                              "check": lambda a, e: ("FAIL", dict(e))}],
+                "admission": {"task_id": "t-regress", "evolution_goal": "提升指令遵循",
+                              "direction": "指令遵循",
+                              "reward_spec": {"metrics": ["对齐分", "成功率"],
+                                              "constraints": [], "human_review": False},
+                              "expected_risk_delta": 0.01},
+                "adjudication": {"req_id": "adj-t-regress", "gate_type": "L2",
+                                 "scene": "训练过程", "risk_score": 0.1,
+                                 "gain_score": 0.8, "cost_score": 0.2},
+                "release": {"model_version": "v9.9-regress", "scores": dict(scores)}}
+        results = orch_mod.dispatch([task], kernel=kernel,
+                                    runtime_dir=os.path.join(self.tmp, "run"),
+                                    baseline=Baseline("v1.0-regress", dict(scores)))
+        r0 = results[0]
+        self.assertEqual(r0.get("verdict"), "FAILED", "判据全 FAIL 必须响亮失败")
+        self.assertIn("判据核验未过", r0.get("error", ""))
+        self.assertNotEqual((r0.get("report") or {}).get("gates", {}).get("baseline"),
+                            "v9.9-regress", "判据 FAIL 不得晋升基线")
 
 
 if __name__ == "__main__":

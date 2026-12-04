@@ -46,7 +46,8 @@ if __name__ == "__main__" and sys.argv[1:2] == ["selftest"]:
 from 九枢执闸 import build_formation, attach_release_gate
 from AxiomGateL3终审闸 import Baseline
 from 九枢一期试点 import (mm, _canon, validate_task_def, adjudicate,      # noqa: F401
-                          ContractViolationError, ReplayMismatchError)   # noqa: F401
+                          criteria_failed,                                 # noqa: F401
+                          ContractViolationError, ReplayMismatchError)     # noqa: F401
 from 九枢二期编排 import run_isolated, ZhenwuFreezeError, IsolationBreachError, GOVERN_FIELDS
 from 玄圭试点 import XuanGuiKernel
 
@@ -57,7 +58,9 @@ RUNTIME_DIR = os.path.join(os.environ.get("JIUSHU_STATE_ROOT", _HERE), "九枢�
 LONG_DIR = os.path.join(RUNTIME_DIR, "long")
 LEDGER_PATH = os.path.join(LONG_DIR, "long_tasks.json")
 
-STEPS = ["admit", "execute", "lock", "adjudicate", "release", "criteria", "verify"]
+# v0.1.15：criteria 前移到 release 之前——晋升是终局动作，判据未核/未过的
+# 版本不得先晋升再补核（断点续跑按步骤名跳过，顺序调整不影响旧检查点兼容）。
+STEPS = ["admit", "execute", "lock", "adjudicate", "criteria", "release", "verify"]
 HEARTBEAT_STALE = 600.0  # 心跳逾此秒数视为工位失联（执行步按 2 倍超时放宽）
 
 
@@ -354,6 +357,13 @@ def _worker(task_id, task, source=None):
     def step_criteria():
         conclusions = adjudicate(task["criteria"], ckpt.data["artifact"],
                                  ckpt.data["steps"]["lock"], trace)
+        # v0.1.15：判据结论回灌终审裁决——任一 FAIL 响亮失败，不得带着
+        # 全 FAIL 结论继续走晋升与验收（fail-open 破口封堵）。
+        failed = criteria_failed(conclusions)
+        if failed:
+            fail_loud("criteria", RuntimeError(
+                "判据核验未过: %s——判据 FAIL 不得晋升基线或出具 ACCEPTED 验收报告"
+                % "、".join(failed)))
         record("verdict", {"conclusions": len(conclusions)})
         done("criteria", {"conclusions": conclusions})
 

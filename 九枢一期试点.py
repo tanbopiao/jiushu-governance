@@ -99,18 +99,32 @@ def validate_task_def(task) -> None:
 
 
 def adjudicate(criteria, artifact, evidence, trace):
-    """终审：逐条判据核验。每条结论必须携带证据引用；缺证据即响亮失败。"""
+    """终审：逐条判据核验。每条结论必须携带证据引用；缺证据即响亮失败。
+
+    v0.1.15 结论契约：结论必须是 "PASS"/"FAIL" 二值口径。(None, None)
+    等「未评估」返回不再静默入结论清单——未评估的判据混在结论里，
+    消费方无法区分「核验通过」与「根本没核」，一律 ContractViolationError
+    响亮失败。判据 FAIL 本身是合法结论，由调用方回灌终审裁决。
+    """
     conclusions = []
     for c in criteria:
         conclusion, ev = c["check"](artifact, evidence)
-        if conclusion is not None and ev is None:
+        if conclusion not in ("PASS", "FAIL"):
+            raise ContractViolationError(
+                "判据 %s 结论 %r 不在 PASS/FAIL 口径内——未评估/异型结论不得入清单"
+                % (c["id"], conclusion))
+        if ev is None:
             raise MissingEvidenceError(
                 "判据 %s 得出结论 %r 却无证据引用——无证据不结案" % (c["id"], conclusion))
-        if ev is not None:
-            validate_evidence(ev)
+        validate_evidence(ev)
         conclusions.append({"criterion": c["id"], "desc": c["desc"],
                             "conclusion": conclusion, "evidence": ev})
     return conclusions
+
+
+def criteria_failed(conclusions):
+    """v0.1.15：判据结论回灌终审裁决的统一口径——任一 FAIL 即未过。"""
+    return [c["criterion"] for c in conclusions if c["conclusion"] != "PASS"]
 
 
 def run_task(task, kernel=None, formation=None, max_retries=2):
@@ -182,6 +196,12 @@ def run_task(task, kernel=None, formation=None, max_retries=2):
         conclusions = adjudicate(task["criteria"], artifact, evidence, trace)
     except Exception as e:
         fail_loud("adjudicate", e)
+    # v0.1.15：判据结论回灌终审裁决——任一 FAIL 即验收不成立，响亮失败，
+    # 不再带着全 FAIL 结论照发 ACCEPTED 验收报告（fail-open 破口封堵）。
+    failed = criteria_failed(conclusions)
+    if failed:
+        fail_loud("criteria", RuntimeError(
+            "判据核验未过: %s——判据 FAIL 不得出具 ACCEPTED 验收报告" % "、".join(failed)))
     trace("verdict", {"conclusions": len(conclusions)})
 
     # ---- 6. 回放验证：事件流重建 vs 留痕状态，指纹一致方判闭环 ----

@@ -39,9 +39,10 @@ if __name__ == "__main__" and sys.argv[1:2] == ["selftest"]:
 from 九枢载道 import NINE_PIVOTS  # noqa: F401
 from 九枢执闸 import build_formation, attach_release_gate
 from AxiomGateL3终审闸 import Baseline
-from 九枢一期试点 import (mm, _canon, validate_task_def, adjudicate,      # noqa: F401
-                          ContractViolationError, MissingEvidenceError,  # noqa: F401
-                          ReplayMismatchError)                           # noqa: F401
+from 九枢一期试点 import (mm, _canon, validate_task_def, adjudicate,        # noqa: F401
+                          criteria_failed,                                   # noqa: F401
+                          ContractViolationError, MissingEvidenceError,     # noqa: F401
+                          ReplayMismatchError)                              # noqa: F401
 from 玄圭试点 import XuanGuiKernel
 
 __version__ = "0.2"
@@ -220,6 +221,21 @@ def run_governed_task(task, kernel, fm, gates, timeout=30.0, max_retries=2):
                 "fingerprint": att["sha256_hash"][:32]}
     trace("lock", evidence)
 
+    # ---- 终审判据核验：无证据不结案，契约冲突响亮失败（复用一期） ----
+    # v0.1.15 前移：判据核验先于九天玄女裁决与后土终审——晋升是终局动作，
+    # 判据未核/未过的版本不得先晋升再补核。任一 FAIL 回灌终审裁决，
+    # 响亮失败，不再带着全 FAIL 结论照发 ACCEPTED 报告（fail-open 破口封堵）。
+    try:
+        conclusions = adjudicate(task["criteria"], artifact, evidence, trace)
+    except Exception as e:
+        fail_loud("criteria", e)
+    failed = criteria_failed(conclusions)
+    if failed:
+        fail_loud("criteria", RuntimeError(
+            "判据核验未过: %s——判据 FAIL 不得晋升基线或出具 ACCEPTED 验收报告"
+            % "、".join(failed)))
+    trace("verdict", {"conclusions": len(conclusions)})
+
     # ---- 九天玄女：统一裁决，冻结即响亮失败 ----
     try:
         decision = fm.bindings["九天玄女"](dict(task["adjudication"]))
@@ -241,13 +257,6 @@ def run_governed_task(task, kernel, fm, gates, timeout=30.0, max_retries=2):
                           "baseline": promote.get("baseline")})
     except Exception as e:
         fail_loud("release", e)
-
-    # ---- 终审判据核验：无证据不结案，契约冲突响亮失败（复用一期） ----
-    try:
-        conclusions = adjudicate(task["criteria"], artifact, evidence, trace)
-    except Exception as e:
-        fail_loud("criteria", e)
-    trace("verdict", {"conclusions": len(conclusions)})
 
     # ---- 回放验证：事件流重建 vs 留痕状态，指纹一致方判闭环 ----
     replayed = {}
