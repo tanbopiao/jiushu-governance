@@ -4,6 +4,11 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/), and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [0.1.24] - 2026-12-06
+
+### Fixed
+- 快照双读时钟窗口重放破口：`take_snapshot` 的 `taken_at` 与快照读事件是两次独立的 `now_ts()`——`taken_at` 之后、事件读 `until` 之前落盘的事件既已计入快照状态，`replay` 却从 `since_ts=taken_at` 起重放，窗口内事件被二次施加：非幂等 kind（`_log`）重复累加，`replay` 指纹与 `current_state` 失合，「快照＋事件流可核验重建」闭环被破。现 `current_state` 接受显式 `until_ts`，快照读与 `taken_at` 共用同一时钟读数，快照恰含 `ts ≤ taken_at` 的事件、replay 段零重叠零遗漏。复现 3/3→0/3；新增回归 1 例（91/91 全绿）。
+
 ## [0.1.23] - 2026-12-05
 
 ### Fixed

@@ -170,9 +170,10 @@ def apply_event(state: dict, ev: dict) -> dict:
     return state
 
 
-def current_state() -> dict:
+def current_state(until_ts: float = None) -> dict:
+    # v0.1.24：接受显式 until_ts——快照与事件读必须共用同一时钟读数。
     state = {}
-    for ev in read_events():
+    for ev in read_events(until_ts=until_ts):
         apply_event(state, ev)
     return state
 
@@ -183,7 +184,12 @@ def snapshot_path(hour_key: str) -> str:
 
 def take_snapshot() -> dict:
     ts = now_ts()
-    state = current_state()
+    # v0.1.24：快照读事件与 taken_at 共用同一时钟读数。旧实现两次独立
+    # now_ts()——taken_at 之后、事件读 until 之前落盘的事件既已计入快照
+    # 状态，replay 却从 since_ts=taken_at 起重放，窗口内事件被二次施加：
+    # 非幂等 kind（_log）重复累加，replay 指纹与 current_state 失合，
+    # 「快照＋事件流可核验重建」闭环被破。
+    state = current_state(until_ts=ts)
     hour_key = snap_hour(ts)
     # 同一小时重复拍摄：带序号保留多份，不覆盖
     path = snapshot_path(hour_key)

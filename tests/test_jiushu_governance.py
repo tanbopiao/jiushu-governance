@@ -17,6 +17,7 @@ import json
 import os
 import sys
 import tempfile
+import time
 import unittest
 
 _REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -435,6 +436,33 @@ class 记忆机回归(unittest.TestCase):
         snap2 = mm.take_snapshot()
         d = mm.diff_snapshots(snap1, snap2)
         self.assertTrue(d)
+
+    def test_快照双读时钟窗口不重放(self):
+        # 0.1.24 回归：旧实现 taken_at 与快照读事件是两次独立 now_ts()，
+        # 窗口内事件既入快照又被 replay 从 since_ts=taken_at 重放——
+        # 非幂等 kind（_log）重复累加，replay 指纹与 current_state 失合。
+        base = time.time() - 10  # 时钟序列放在真实过去，事件在 replay 时可读
+        t_snap, t_event, t_read = base, base + 0.5, base + 1.0
+        seq = iter([t_event, t_snap, t_read])  # record → taken_at → 快照读事件
+        real_now = mm.now_ts
+        mm.now_ts = lambda: next(seq)
+        try:
+            mm.record("node-a", "heartbeat", {"note": "窗口内事件"})
+            snap = mm.take_snapshot()
+        finally:
+            mm.now_ts = real_now
+        # 修复后语义：快照恰含 ts ≤ taken_at 的事件，窗口内事件（ts >
+        # taken_at）不入快照，由 replay 段恰好施加一次——零重叠零遗漏
+        self.assertFalse(any(e["ts"] == t_event
+                             for e in snap["state"].get("_log", [])))
+        # replay 恰好施加一次：_log 恰一条，指纹与 current_state 一致
+        rp = mm.replay()
+        dup = [e for e in rp["state"].get("_log", []) if e["ts"] == t_event]
+        self.assertEqual(len(dup), 1, "窗口内事件不得被重放两次")
+        st = mm.current_state()
+        self.assertEqual(mm.state_fingerprint(st),
+                         mm.state_fingerprint(rp["state"]),
+                         "replay 与 current_state 必须指纹一致")
 
 
 class 台账回归(unittest.TestCase):
