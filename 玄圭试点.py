@@ -112,7 +112,12 @@ class XuanHengLedger:
         rec["hash"] = _sha(_canon({k: rec[k] for k in ("ts", "event", "data", "prev")}))[:32]
         self.entries.append(rec)
         self._flush()
-        return rec
+        # v0.1.23：返回侧快照出户（0.1.22 只修了入参侧的同族漏修面，
+        # sop-retrieval-mcp 0.1.22 读出口族同款）——rec 已入内部链，按引用
+        # 返回则调用方原地私改即毒化内存链，下一次 _flush 把改写冲上盘致
+        # 磁盘链哈希与内容永久错位、verify() 报篡改且与真实篡改不可分辨；
+        # 深拷贝快照与内部链脱钩。
+        return copy.deepcopy(rec)
 
     def _flush(self):
         os.makedirs(os.path.dirname(self.path), exist_ok=True)

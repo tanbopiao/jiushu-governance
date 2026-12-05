@@ -1406,3 +1406,49 @@ class 账本载荷浅引用脱钩回归(unittest.TestCase):
             with open(path, "r", encoding="utf-8") as f:
                 return json.load(f)["entries"]
         self._assert_decoupled(led, disk_load, "data", "valid")
+
+
+class 账本append返回侧快照出户回归(unittest.TestCase):
+    """v0.1.23：append 返回侧浅引用泄漏——0.1.22 只修了入参侧，
+    append 仍把刚入链的内部条目按引用返回，调用方原地私改返回值
+    即毒化内存链，下一次追加把改写冲上盘，verify 报篡改且与真实
+    攻击不可分辨。快照出户后：返回对象与内部条目脱钩。"""
+
+    def _assert_return_snapshot(self, led, disk_load, entry_key, verify_key):
+        ret = led.append("E1", {"x": "原始"})
+        self.assertIsInstance(ret, dict)
+        # 返回对象不得是内部条目同一引用
+        internal = json.load(open(led.path, "r", encoding="utf-8"))
+        internal_entry = internal[0] if isinstance(internal, list) else internal["entries"][0]
+        self.assertIsNot(ret, internal_entry, "返回对象必须与内部条目脱钩")
+        # 调用方私改返回值
+        ret[entry_key]["x"] = "篡改"
+        ret[entry_key] = {"x": "篡改"}
+        v = led.verify()
+        self.assertTrue(v[verify_key], "私改返回值不得毒化内存链")
+        # 下一次追加冲盘，磁盘保持原始
+        led.append("E2", {"y": 2})
+        disk = disk_load(led.path)
+        self.assertEqual(disk[0][entry_key]["x"], "原始",
+                         "磁盘载荷必须保持入链原始值")
+        self.assertTrue(led.verify()[verify_key])
+
+    def test_Lite内核HashLedger返回快照出户(self):
+        import AxiomGateLite裁决内核 as lite
+        tmp = tempfile.mkdtemp(prefix="jiushu_ret_lite_")
+        led = lite.HashLedger(os.path.join(tmp, "chain.json"))
+
+        def disk_load(path):
+            with open(path, "r", encoding="utf-8") as f:
+                return json.load(f)
+        self._assert_return_snapshot(led, disk_load, "payload", "chain_valid")
+
+    def test_玄衡册XuanHengLedger返回快照出户(self):
+        xh = importlib.import_module("玄圭试点")
+        tmp = tempfile.mkdtemp(prefix="jiushu_ret_xh_")
+        led = xh.XuanHengLedger(os.path.join(tmp, "chain.json"))
+
+        def disk_load(path):
+            with open(path, "r", encoding="utf-8") as f:
+                return json.load(f)["entries"]
+        self._assert_return_snapshot(led, disk_load, "data", "valid")

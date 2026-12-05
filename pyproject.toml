@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "jiushu-governance"
-version = "0.1.22"
+version = "0.1.23"
 description = "Nine-pivot governance runtime: long-task dispatch with checkpoints, event-stream memory machine, three Axiom gates, MCP server shell over stdio."
 readme = "README.md"
 requires-python = ">=3.10"

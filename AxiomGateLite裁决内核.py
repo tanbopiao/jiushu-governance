@@ -99,7 +99,12 @@ class HashLedger:
         entry["hash"] = _sha(_canon(entry))
         self._entries.append(entry)
         self._flush()
-        return entry
+        # v0.1.23：返回侧快照出户（0.1.22 只修了入参侧的同族漏修面，
+        # sop-retrieval-mcp 0.1.22 读出口族同款）——entry 已入内部链，
+        # 按引用返回则调用方原地私改即毒化内存链，下一次 _flush 把改写
+        # 冲上盘致磁盘链哈希与内容永久错位、verify() 报篡改且与真实篡改
+        # 不可分辨；深拷贝快照与内部链脱钩。
+        return copy.deepcopy(entry)
 
     def verify(self) -> dict:
         prev = "GENESIS"
