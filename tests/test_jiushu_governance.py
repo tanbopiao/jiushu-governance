@@ -1355,3 +1355,54 @@ class 同构账本副本隔离回归(unittest.TestCase):
         hled2 = zd.HistoryLedger(hled.path)
         self.assertIsNone(hled2.corrupt_backup)
         self.assertFalse(hled2.status()["corrupt_isolated"])
+
+
+class 账本载荷浅引用脱钩回归(unittest.TestCase):
+    """v0.1.22：三处账本 append 载荷浅拷贝入链——调用方持有同一引用，
+    追加后原地私改即令内存验链报篡改，且下一次追加把改写冲上盘，
+    磁盘链哈希与实际内容永久错位（agent-eval-engine 0.4.2 同族）。
+    深拷贝收口后：内存验链不受外部私改影响，磁盘载荷保持入链原始值。"""
+
+    def _assert_decoupled(self, led, disk_load, payload_key, verify_key):
+        payload = {"x": "原始"}
+        led.append("E1", payload)
+        # 调用方追加后原地私改外部引用
+        payload["x"] = "篡改"
+        v = led.verify()
+        self.assertTrue(v[verify_key], "内存验链不得受外部引用私改影响")
+        # 下一次追加触发冲盘，磁盘载荷必须保持原始
+        led.append("E2", {"y": 2})
+        disk = disk_load(led.path)
+        self.assertEqual(disk[0][payload_key]["x"], "原始",
+                         "磁盘载荷必须保持入链时原始值")
+        self.assertTrue(led.verify()[verify_key])
+
+    def test_Lite内核HashLedger载荷脱钩(self):
+        import AxiomGateLite裁决内核 as lite
+        tmp = tempfile.mkdtemp(prefix="jiushu_shallow_lite_")
+        led = lite.HashLedger(os.path.join(tmp, "chain.json"))
+
+        def disk_load(path):
+            with open(path, "r", encoding="utf-8") as f:
+                return json.load(f)
+        self._assert_decoupled(led, disk_load, "payload", "chain_valid")
+
+    def test_载道HistoryLedger载荷脱钩(self):
+        import 九枢载道 as zd
+        tmp = tempfile.mkdtemp(prefix="jiushu_shallow_zd_")
+        led = zd.HistoryLedger(os.path.join(tmp, "chain.json"))
+
+        def disk_load(path):
+            with open(path, "r", encoding="utf-8") as f:
+                return json.load(f)
+        self._assert_decoupled(led, disk_load, "data", "chain_valid")
+
+    def test_玄衡册XuanHengLedger载荷脱钩(self):
+        xh = importlib.import_module("玄圭试点")
+        tmp = tempfile.mkdtemp(prefix="jiushu_shallow_xh_")
+        led = xh.XuanHengLedger(os.path.join(tmp, "chain.json"))
+
+        def disk_load(path):
+            with open(path, "r", encoding="utf-8") as f:
+                return json.load(f)["entries"]
+        self._assert_decoupled(led, disk_load, "data", "valid")

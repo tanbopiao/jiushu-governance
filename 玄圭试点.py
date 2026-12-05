@@ -25,6 +25,7 @@
 """
 
 import contextlib
+import copy
 import fcntl
 import hashlib
 import json
@@ -104,6 +105,8 @@ class XuanHengLedger:
         }
 
     def append(self, event, data):
+# v0.1.22：载荷深拷贝入链（浅拷贝泄漏可变引用族，agent-eval-engine 0.4.2 同族）——调用方持有同一引用可在追加后原地私改，内存验链即报篡改，且下一次追加把改过的载荷冲上盘，磁盘链哈希与实际内容永久错位（无辜改写即毒化全链）；深拷贝快照与外部引用脱钩。
+        data = copy.deepcopy(data)
         prev = self.entries[-1]["hash"] if self.entries else "GENESIS"
         rec = {"ts": _now(), "event": event, "data": data, "prev": prev}
         rec["hash"] = _sha(_canon({k: rec[k] for k in ("ts", "event", "data", "prev")}))[:32]
