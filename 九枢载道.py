@@ -130,7 +130,7 @@ class UsurpationError(Exception):
 
 class NinePivotFormation:
     """九枢阵：职权登记 + 治乱流程引擎。
-    handler 为各枢绑定的可执行能力（接入元极恒一算子/AxiomGate 闸口时即真实生效；
+    handler 为各枢绑定的可执行能力（接入自有算子/AxiomGate 闸口时即真实生效；
     未绑定 handler 时治乱流程只演练次第与留痕，如实声明，不假装施治）。"""
 
     # 天道边界：紊乱超过此刻度，不自动施治，升级人工（量化"逾极致"）

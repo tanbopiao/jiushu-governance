@@ -2,6 +2,8 @@
 
 # 九枢 · 智能体进化治理运行时（Nine Pivots Governance Runtime）
 
+> **Nine Pivots Governance Runtime** — a pure-stdlib governance runtime for autonomous agent evolution: admission gates, live monitoring, final verdict, hash-chained ledgers, and checkpoint-resume for long tasks. Zero third-party dependencies, Python >= 3.7.
+
 一套纯 Python 标准库实现的**智能体自治进化治理运行时**：让智能体在"进化演习"中跑得起来，也停得下来——每一步都有闸口把关、有台账留痕、有检查点可续跑。
 
 无第三方依赖，Python >= 3.7 即可运行。
