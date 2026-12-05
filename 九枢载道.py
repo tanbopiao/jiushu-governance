@@ -41,9 +41,40 @@ class HistoryLedger:
     def __init__(self, path: str):
         self.path = path
         self._entries = []
+        self.corrupt_backup = None
         if os.path.exists(path):
-            with open(path, "r", encoding="utf-8") as f:
-                self._entries = json.load(f)
+            try:
+                with open(path, "r", encoding="utf-8") as f:
+                    self._entries = json.load(f)
+            except (ValueError, OSError) as e:
+                # v0.1.21 同族漏修清零：三闸 0.1.20 修毕，本副本漏网——半截链
+                # 装载裸崩使太阴载史之枢一次中断写坏链文件后永久起不来。
+                # 改损坏隔离：时戳备份留证（同秒撞名加序号），链从空起步，
+                # 损坏事实 CHAIN_CORRUPT_ISOLATED 入链，status() 可读。
+                self.corrupt_backup = self._quarantine(path)
+                self.append("CHAIN_CORRUPT_ISOLATED", {
+                    "path": path,
+                    "backup": self.corrupt_backup,
+                    "error": "%s: %s" % (type(e).__name__, e),
+                })
+
+    @staticmethod
+    def _quarantine(path: str) -> str:
+        base = path + ".corrupt-" + datetime.now().strftime("%Y%m%dT%H%M%S")
+        backup, n = base, 1
+        while os.path.exists(backup):
+            n += 1
+            backup = "%s-%d" % (base, n)
+        os.replace(path, backup)
+        return backup
+
+    def status(self) -> dict:
+        """持久化健康读出口：损坏隔离事实对操作面可见。"""
+        return {
+            "chain_length": len(self._entries),
+            "corrupt_isolated": self.corrupt_backup is not None,
+            "corrupt_backup": self.corrupt_backup,
+        }
 
     def append(self, kind: str, data: dict):
         prev = self._entries[-1]["chain"] if self._entries else "GENESIS"

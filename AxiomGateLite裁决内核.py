@@ -47,9 +47,42 @@ class HashLedger:
     def __init__(self, path: str):
         self.path = path
         self._entries = []
+        self.corrupt_backup = None
         if os.path.exists(path):
-            with open(path, "r", encoding="utf-8") as f:
-                self._entries = json.load(f)
+            try:
+                with open(path, "r", encoding="utf-8") as f:
+                    self._entries = json.load(f)
+            except (ValueError, OSError) as e:
+                # v0.1.21 同族漏修清零：0.1.20 只修三闸文件，本副本因「单文件
+                # 可交付」复制散布漏网——半截链装载裸崩（JSONDecodeError）使
+                # 一次中断写坏链文件后内核永久起不来，fail-closed 退化成
+                # fail-broken。改损坏隔离：损坏文件带时戳备份留证（同秒撞名
+                # 加序号），链从空起步，损坏事实 CHAIN_CORRUPT_ISOLATED 入链，
+                # status() 可读（与 L1 准入闸 0.1.20 同款）。
+                self.corrupt_backup = self._quarantine(path)
+                self.append("CHAIN_CORRUPT_ISOLATED", {
+                    "path": path,
+                    "backup": self.corrupt_backup,
+                    "error": "%s: %s" % (type(e).__name__, e),
+                })
+
+    @staticmethod
+    def _quarantine(path: str) -> str:
+        base = path + ".corrupt-" + datetime.now().strftime("%Y%m%dT%H%M%S")
+        backup, n = base, 1
+        while os.path.exists(backup):
+            n += 1
+            backup = "%s-%d" % (base, n)
+        os.replace(path, backup)
+        return backup
+
+    def status(self) -> dict:
+        """持久化健康读出口：损坏隔离事实对操作面可见。"""
+        return {
+            "chain_length": len(self._entries),
+            "corrupt_isolated": self.corrupt_backup is not None,
+            "corrupt_backup": self.corrupt_backup,
+        }
 
     def append(self, event: str, payload: dict = None) -> dict:
         prev = self._entries[-1]["hash"] if self._entries else "GENESIS"

@@ -1265,3 +1265,93 @@ class 损坏链装载隔离回归(unittest.TestCase):
         led2 = l3.HashLedger(path)
         self.assertIsNone(led2.corrupt_backup)
         self.assertFalse(led2.status()["corrupt_isolated"])
+
+
+class 同构账本副本隔离回归(unittest.TestCase):
+    """v0.1.21：0.1.20 只修三闸文件内 HashLedger，仓内四处「单文件可交付」
+    复制散布的同构账本副本（Lite 裁决内核 HashLedger、九枢载道 HistoryLedger、
+    玄圭试点 XuanHengLedger/MerkleChain）裸装载原样在场——修一处不等于全族
+    免疫，复制散布的账本须逐口清点。本组按 0.1.20 同款损坏隔离口径逐副本固化。"""
+
+    def _truncate(self, path):
+        with open(path, "r", encoding="utf-8") as f:
+            raw = f.read()
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(raw[: len(raw) // 2])
+
+    def _seed_chain(self, path):
+        with open(path, "w", encoding="utf-8") as f:
+            f.write('[{"index": 0, "event": "BOOT", "hash": "abc", "prev_')
+
+    def test_Lite内核损坏链装载不裸崩且隔离留证入链(self):
+        import AxiomGateLite裁决内核 as lite
+        tmp = tempfile.mkdtemp(prefix="jiushu_lite_corrupt_")
+        path = os.path.join(tmp, "lite_chain.json")
+        self._seed_chain(path)
+        led = lite.HashLedger(path)  # 不裸崩
+        self.assertTrue(led.corrupt_backup and os.path.exists(led.corrupt_backup),
+                        "损坏链必须备份留证")
+        self.assertIn(".corrupt-", led.corrupt_backup)
+        events = [e.get("event") for e in led._entries]
+        self.assertIn("CHAIN_CORRUPT_ISOLATED", events, "损坏事实必须入链")
+        self.assertTrue(led.verify()["chain_valid"])
+        self.assertTrue(led.status()["corrupt_isolated"])
+        led.append("E1", {"x": 1})  # 后续追加照常
+        self.assertEqual(led.status()["chain_length"], 2)
+
+    def test_载道损坏链装载不裸崩且隔离留证入链(self):
+        import 九枢载道 as zd
+        tmp = tempfile.mkdtemp(prefix="jiushu_zaidao_corrupt_")
+        path = os.path.join(tmp, "history_chain.json")
+        self._seed_chain(path)
+        led = zd.HistoryLedger(path)  # 不裸崩
+        self.assertTrue(led.corrupt_backup and os.path.exists(led.corrupt_backup))
+        kinds = [e.get("kind") for e in led._entries]
+        self.assertIn("CHAIN_CORRUPT_ISOLATED", kinds, "损坏事实必须入链")
+        self.assertTrue(led.verify()["chain_valid"])
+        self.assertTrue(led.status()["corrupt_isolated"])
+        led.append("E1", {"x": 1})
+        self.assertEqual(led.status()["chain_length"], 2)
+
+    def test_玄衡册损坏链装载不裸崩且隔离留证入链(self):
+        mod = importlib.import_module("玄圭试点")
+        tmp = tempfile.mkdtemp(prefix="jiushu_xh_corrupt_")
+        path = os.path.join(tmp, "xuanheng.json")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write('{"entries": [{"ts": "x", "event": "BOOT", "prev": "GEN"')
+        led = mod.XuanHengLedger(path)  # 不裸崩
+        self.assertTrue(led.corrupt_backup and os.path.exists(led.corrupt_backup))
+        events = [e.get("event") for e in led.entries]
+        self.assertIn("CHAIN_CORRUPT_ISOLATED", events, "损坏事实必须入链")
+        self.assertTrue(led.verify()["valid"])
+        self.assertTrue(led.status()["corrupt_isolated"])
+        led.append("E1", {"x": 1})
+        self.assertEqual(led.status()["chain_length"], 2)
+
+    def test_确权链损坏装载不裸崩且隔离留证(self):
+        mod = importlib.import_module("玄圭试点")
+        tmp = tempfile.mkdtemp(prefix="jiushu_mc_corrupt_")
+        path = os.path.join(tmp, "merkle.json")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write('{"leaves": ["aa", "bb", "cc"')
+        mc = mod.MerkleChain(path)  # 不裸崩
+        self.assertTrue(mc.corrupt_backup and os.path.exists(mc.corrupt_backup))
+        self.assertEqual(mc.leaves, [], "损坏确权链从空起步")
+        self.assertTrue(mc.status()["corrupt_isolated"])
+        mc.append("d" * 64)  # 后续追加照常，不携带合成叶
+        self.assertEqual(len(mc.leaves), 1)
+
+    def test_副本完好链装载零噪音(self):
+        import AxiomGateLite裁决内核 as lite
+        import 九枢载道 as zd
+        tmp = tempfile.mkdtemp(prefix="jiushu_clean2_")
+        led = lite.HashLedger(os.path.join(tmp, "a.json"))
+        led.append("E1", {})
+        led2 = lite.HashLedger(led.path)
+        self.assertIsNone(led2.corrupt_backup)
+        self.assertFalse(led2.status()["corrupt_isolated"])
+        hled = zd.HistoryLedger(os.path.join(tmp, "b.json"))
+        hled.append("E1", {})
+        hled2 = zd.HistoryLedger(hled.path)
+        self.assertIsNone(hled2.corrupt_backup)
+        self.assertFalse(hled2.status()["corrupt_isolated"])

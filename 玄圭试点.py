@@ -69,9 +69,39 @@ class XuanHengLedger:
     def __init__(self, path):
         self.path = path
         self.entries = []
+        self.corrupt_backup = None
         if os.path.exists(path):
-            with open(path, "r", encoding="utf-8") as f:
-                self.entries = json.load(f).get("entries", [])
+            try:
+                with open(path, "r", encoding="utf-8") as f:
+                    self.entries = json.load(f).get("entries", [])
+            except (ValueError, OSError) as e:
+                # v0.1.21 同族漏修清零：三闸 0.1.20 修毕，玄衡册副本漏网——
+                # 半截链装载裸崩使实例永久起不来。改损坏隔离：时戳备份留证
+                # （同秒撞名加序号），册从空起步，损坏事实入链，status() 可读。
+                self.corrupt_backup = self._quarantine(path)
+                self.append("CHAIN_CORRUPT_ISOLATED", {
+                    "path": path,
+                    "backup": self.corrupt_backup,
+                    "error": "%s: %s" % (type(e).__name__, e),
+                })
+
+    @staticmethod
+    def _quarantine(path):
+        base = path + ".corrupt-" + time.strftime("%Y%m%dT%H%M%S")
+        backup, n = base, 1
+        while os.path.exists(backup):
+            n += 1
+            backup = "%s-%d" % (base, n)
+        os.replace(path, backup)
+        return backup
+
+    def status(self):
+        """持久化健康读出口：损坏隔离事实对操作面可见。"""
+        return {
+            "chain_length": len(self.entries),
+            "corrupt_isolated": self.corrupt_backup is not None,
+            "corrupt_backup": self.corrupt_backup,
+        }
 
     def append(self, event, data):
         prev = self.entries[-1]["hash"] if self.entries else "GENESIS"
@@ -105,9 +135,35 @@ class MerkleChain:
     def __init__(self, path):
         self.path = path
         self.leaves = []
+        self.corrupt_backup = None
         if os.path.exists(path):
-            with open(path, "r", encoding="utf-8") as f:
-                self.leaves = json.load(f).get("leaves", [])
+            try:
+                with open(path, "r", encoding="utf-8") as f:
+                    self.leaves = json.load(f).get("leaves", [])
+            except (ValueError, OSError) as e:
+                # v0.1.21 同族漏修清零：确权链副本漏网——半截链装载裸崩使
+                # 实例永久起不来。改损坏隔离：时戳备份留证（同秒撞名加序号），
+                # 链从空起步；确权链无事件载荷不入合成叶，损坏事实走
+                # status() 读出口（与玄衡册同班次同款）。
+                self.corrupt_backup = self._quarantine(path)
+
+    @staticmethod
+    def _quarantine(path):
+        base = path + ".corrupt-" + time.strftime("%Y%m%dT%H%M%S")
+        backup, n = base, 1
+        while os.path.exists(backup):
+            n += 1
+            backup = "%s-%d" % (base, n)
+        os.replace(path, backup)
+        return backup
+
+    def status(self):
+        """持久化健康读出口：损坏隔离事实对操作面可见。"""
+        return {
+            "chain_length": len(self.leaves),
+            "corrupt_isolated": self.corrupt_backup is not None,
+            "corrupt_backup": self.corrupt_backup,
+        }
 
     def append(self, content_sha):
         self.leaves.append(content_sha)
