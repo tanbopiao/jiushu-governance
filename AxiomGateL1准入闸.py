@@ -153,8 +153,18 @@ class RuleSet:
 
     def __init__(self, path: str = None):
         if path and os.path.exists(path):
-            with open(path, "r", encoding="utf-8") as f:
-                data = json.load(f)
+            try:
+                with open(path, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+            except (ValueError, OSError) as e:
+                # v0.1.25 破口修复：半截规则文件此前裸崩 JSONDecodeError，准入闸
+                # 永久起不来且零留证。响亮失败＋时戳备份留证；故意不回退默认规则
+                # ——静默回退即以默认宽松规则顶替安全团队核定过的规则，fail-open。
+                backup = self._quarantine_rules(path)
+                raise ValueError(
+                    "规则文件不可解析（损坏或半截写入），已备份留证 %s；"
+                    "拒绝回退默认规则（防 fail-open），请人工核定后恢复: (%s: %s)"
+                    % (backup, type(e).__name__, e))
         else:
             # v0.1.10 破口修复：浅拷贝 dict(self.DEFAULT_RULES) 使嵌套容器
             # （allowed_directions 列表、reward_require 字典）与类级默认共享同一对象，
@@ -166,6 +176,17 @@ class RuleSet:
                     json.dump(data, f, ensure_ascii=False, indent=1)
         self._data = data
         self._frozen = True
+
+    @staticmethod
+    def _quarantine_rules(path: str) -> str:
+        """损坏规则文件时戳备份留证（同秒撞名加序号），对齐账本 _quarantine 口径。"""
+        base = path + ".corrupt-" + datetime.now().strftime("%Y%m%dT%H%M%S")
+        backup, n = base, 1
+        while os.path.exists(backup):
+            n += 1
+            backup = "%s-%d" % (base, n)
+        os.replace(path, backup)
+        return backup
 
     # -- 只读暴露：容器为元组，数值为属性，均不可原地修改 --
     @property

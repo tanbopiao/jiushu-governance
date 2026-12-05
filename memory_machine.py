@@ -27,6 +27,10 @@ import sys
 import time
 from datetime import datetime, timedelta
 
+class MemoryArchiveError(Exception):
+    """记忆档案（事件册/快照）损坏等不可恢复错误，响亮失败不静默。v0.1.25"""
+
+
 BASE = os.path.dirname(os.path.abspath(__file__))
 # 仓库布局：运行数据（events/、memory.db）留在 memory-machine/ 子目录；
 # pip 安装场景无该目录，数据落在模块同级目录。
@@ -127,7 +131,14 @@ def record(entity: str, kind: str, payload: dict, source: str = "internal") -> d
 
 
 def read_events(since_ts: float = 0.0, until_ts: float = None):
-    """顺序读事件流（正本），返回 (ts, event) 列表。"""
+    """顺序读事件流（正本），返回 (ts, event) 列表。
+
+       v0.1.25 破口修复：事件册为 JSONL 追加写，进程中断可截断末行；此前
+       坏行裸崩 JSONDecodeError——快照/重建/回放全部挂死，且坏行永驻文件
+       （后续追加接在坏行之后，一次中断写坏即永久坏）。对齐损坏隔离族口径：
+       有效前缀照常读入，坏行起隔离整个文件（时戳备份留证，同秒撞名加序号），
+       本次读取只用坏行前事件并 stderr 留痕；原路径由后续追加写重建新文件。
+       """
     if until_ts is None:
         until_ts = now_ts()
     out = []
@@ -137,16 +148,36 @@ def read_events(since_ts: float = 0.0, until_ts: float = None):
         if not name.startswith("events-") or not name.endswith(".jsonl"):
             continue
         path = os.path.join(EVENTS_DIR, name)
+        corrupt_at = None
         with open(path, "r", encoding="utf-8") as f:
-            for line in f:
+            for lineno, line in enumerate(f, 1):
                 line = line.strip()
                 if not line:
                     continue
-                ev = json.loads(line)
+                try:
+                    ev = json.loads(line)
+                except ValueError:
+                    corrupt_at = lineno
+                    break
                 if since_ts < ev["ts"] <= until_ts:
                     out.append(ev)
+        if corrupt_at is not None:
+            backup = _quarantine_events_file(path)
+            print("[memory_machine] 事件册 %s 第 %d 行起损坏（半截写入），"
+                  "已隔离留证 %s；坏行前事件照常用，坏行起弃用"
+                  % (name, corrupt_at, backup), file=sys.stderr)
     out.sort(key=lambda e: e["ts"])
     return out
+
+
+def _quarantine_events_file(path: str) -> str:
+    base = path + ".corrupt-" + datetime.now().strftime("%Y%m%dT%H%M%S")
+    backup, n = base, 1
+    while os.path.exists(backup):
+        n += 1
+        backup = "%s-%d" % (base, n)
+    os.replace(path, backup)
+    return backup
 
 
 # ---------- 状态与快照 ----------
@@ -214,21 +245,42 @@ def load_snapshot(hour_key: str):
     path = snapshot_path(hour_key)
     if not os.path.exists(path):
         return None
-    with open(path, "r", encoding="utf-8") as f:
-        return json.load(f)
+    # v0.1.25 破口修复：此前裸 json.load，半截快照裸崩 JSONDecodeError，
+    # replay 找基准快照路径直接挂死、指纹校验防线不可达。对齐损坏语义口径：
+    # 转响亮失败（MemoryArchiveError 带路径上下文），不静默吞掉。
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            return json.load(f)
+    except (ValueError, OSError) as exc:
+        raise MemoryArchiveError(
+            "快照 %s 损坏或不可读（半截写入/IO错误），拒绝静默装载：%s"
+            % (path, exc)
+        ) from exc
 
 
 def latest_snapshot_before(ts: float):
     """找实际拍摄时间（taken_at）在 ts 之前（含）最近的快照。
-       同一小时重复拍摄时保留最新一份，文件名带序号避免覆盖。"""
+       同一小时重复拍摄时保留最新一份，文件名带序号避免覆盖。
+
+       v0.1.25 破口修复：此前遍历中裸 json.load，任一快照半截损坏即整体
+       裸崩。快照只是 replay 重放基点，损坏文件跳过并 stderr 留痕，继续
+       找更早快照＋更长事件重放，重建语义仍正确；replay 的指纹校验防线
+       保持不变。
+       """
     best, best_taken = None, -1.0
     if not os.path.isdir(SNAPSHOTS_DIR):
         return None
     for name in sorted(os.listdir(SNAPSHOTS_DIR)):
         if not name.startswith("snap-") or not name.endswith(".json"):
             continue
-        with open(os.path.join(SNAPSHOTS_DIR, name), "r", encoding="utf-8") as f:
-            snap = json.load(f)
+        path = os.path.join(SNAPSHOTS_DIR, name)
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                snap = json.load(f)
+        except (ValueError, OSError) as exc:
+            print("[memory_machine] 快照 %s 损坏或不可读，跳过用更早快照重放：%s"
+                  % (name, exc), file=sys.stderr)
+            continue
         if snap.get("taken_at", -1.0) <= ts and snap.get("taken_at", -1.0) > best_taken:
             best, best_taken = snap, snap["taken_at"]
     return best

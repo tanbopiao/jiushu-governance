@@ -153,8 +153,16 @@ class SnapshotStore:
     def load(self):
         if not os.path.exists(self.path):
             return None
-        with open(self.path, "r", encoding="utf-8") as f:
-            payload = json.load(f)
+        try:
+            with open(self.path, "r", encoding="utf-8") as f:
+                payload = json.load(f)
+        except (ValueError, OSError) as e:
+            # v0.1.25 破口修复：半截 JSON 此前裸崩 JSONDecodeError，绕过
+            # SnapshotCorruptError 损坏语义（L2 同款 0.1.20 已修，本件漏网）；
+            # 统一归入损坏报错，fail-closed 不变。
+            raise SnapshotCorruptError(
+                "快照文件不可解析（损坏或半截写入）: %s (%s: %s)"
+                % (self.path, type(e).__name__, e))
         if payload.get("kind") != self.kind:
             raise SnapshotCorruptError("快照类型不符: %s" % self.path)
         integrity = payload.pop("integrity", None)

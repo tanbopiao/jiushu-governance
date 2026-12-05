@@ -1480,3 +1480,86 @@ class 账本append返回侧快照出户回归(unittest.TestCase):
             with open(path, "r", encoding="utf-8") as f:
                 return json.load(f)["entries"]
         self._assert_return_snapshot(led, disk_load, "data", "valid")
+
+
+class 装载裸崩同族清零回归(unittest.TestCase):
+    """v0.1.25：装载裸崩同族漏修清零四处——L3 快照 load 对齐 L2 损坏语义、
+    L1 规则文件响亮失败留证不回退默认（防 fail-open）、mm 事件册坏行隔离
+    留证、mm 快照装载响亮失败/跳过留证。constraint-runtime 0.8.7 同族。"""
+
+    def _truncate(self, path, keep=0.5):
+        with open(path, "r", encoding="utf-8") as f:
+            raw = f.read()
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(raw[: int(len(raw) * keep)])
+
+    def test_L3半截快照统一SnapshotCorruptError(self):
+        tmp = tempfile.mkdtemp(prefix="jiushu_l3snap_")
+        snap = l3_mod.SnapshotStore(os.path.join(tmp, "snap.json"), "l3_release")
+        snap.save({"baseline": {"ver": "0.1.24"}})
+        self._truncate(snap.path)
+        with self.assertRaises(l3_mod.SnapshotCorruptError,
+                               msg="L3 半截快照须统一损坏语义，不得裸崩 JSONDecodeError"):
+            snap.load()
+
+    def test_L1半截规则响亮失败且备份留证(self):
+        tmp = tempfile.mkdtemp(prefix="jiushu_l1rules_")
+        path = os.path.join(tmp, "rules.json")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write('{"allowed_directions": ["read')  # 半截
+        with self.assertRaises(ValueError,
+                               msg="半截规则文件须响亮失败，不得静默回退默认规则"):
+            l1_mod.RuleSet(path)
+        backups = [f for f in os.listdir(tmp) if f.startswith("rules.json.corrupt-")]
+        self.assertTrue(backups, "损坏规则文件必须时戳备份留证")
+
+    def test_mm事件册坏行前缀可用且坏文件被隔离(self):
+        old = (mm.EVENTS_DIR, mm.SNAPSHOTS_DIR, mm.PACKS_DIR, mm.DB_PATH)
+        tmp = tempfile.mkdtemp(prefix="jiushu_mm_ev_")
+        mm.EVENTS_DIR = os.path.join(tmp, "events")
+        mm.SNAPSHOTS_DIR = os.path.join(tmp, "snapshots")
+        mm.PACKS_DIR = os.path.join(tmp, "packs")
+        mm.DB_PATH = os.path.join(tmp, "memory.db")
+        try:
+            mm.ensure_dirs()
+            ev_file = os.path.join(mm.EVENTS_DIR, "events-20261206.jsonl")
+            with open(ev_file, "w", encoding="utf-8") as f:
+                f.write('{"ts": 1000.0, "entity": "e1", "kind": "upsert", "payload": {"v": 1}}\n')
+                f.write('{"ts": 1001.0, "entity": "e2", "kind": "ups')  # 半截
+            evs = mm.read_events()
+            self.assertEqual(len(evs), 1, "坏行前有效事件必须照常可用")
+            self.assertEqual(evs[0]["entity"], "e1")
+            self.assertFalse(os.path.exists(ev_file), "坏文件必须被隔离移走，坏行不得永驻")
+            backups = [f for f in os.listdir(mm.EVENTS_DIR) if ".corrupt-" in f]
+            self.assertTrue(backups, "坏事件册必须时戳隔离留证")
+        finally:
+            mm.EVENTS_DIR, mm.SNAPSHOTS_DIR, mm.PACKS_DIR, mm.DB_PATH = old
+
+    def test_mm损坏快照响亮失败与跳过留证(self):
+        old = (mm.EVENTS_DIR, mm.SNAPSHOTS_DIR, mm.PACKS_DIR, mm.DB_PATH)
+        tmp = tempfile.mkdtemp(prefix="jiushu_mm_snap_")
+        mm.EVENTS_DIR = os.path.join(tmp, "events")
+        mm.SNAPSHOTS_DIR = os.path.join(tmp, "snapshots")
+        mm.PACKS_DIR = os.path.join(tmp, "packs")
+        mm.DB_PATH = os.path.join(tmp, "memory.db")
+        try:
+            mm.ensure_dirs()
+            state = {"_log": []}
+            # 两个不同整点的完好快照
+            for hk, ts in (("2026120607", 100.0), ("2026120608", 200.0)):
+                snap = {"hour_key": hk, "taken_at": ts, "taken_at_str": hk,
+                        "fingerprint": mm.state_fingerprint(state), "state": state}
+                with open(mm.snapshot_path(hk), "w", encoding="utf-8") as f:
+                    json.dump(snap, f, ensure_ascii=False)
+            # 损坏较新快照 → load_snapshot 响亮失败
+            self._truncate(mm.snapshot_path("2026120608"))
+            with self.assertRaises(mm.MemoryArchiveError,
+                                   msg="指定快照损坏须响亮失败，不得裸崩 JSONDecodeError"):
+                mm.load_snapshot("2026120608")
+            # replay 跳过损坏快照，回退更早快照重建，不裸崩
+            rp = mm.replay(at_ts=300.0)
+            self.assertEqual(rp["from_snapshot"], "2026120607",
+                             "损坏快照须被跳过，用更早快照重放重建")
+            self.assertEqual(rp["state"], state)
+        finally:
+            mm.EVENTS_DIR, mm.SNAPSHOTS_DIR, mm.PACKS_DIR, mm.DB_PATH = old

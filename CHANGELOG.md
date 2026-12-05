@@ -4,6 +4,17 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/), and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [0.1.25] - 2026-12-06
+
+### Fixed
+
+- 装载裸崩同族漏修清零四处（「持久化文件装载先于信任根校验」条目漏修面，constraint-runtime 0.8.7 同族）：
+  - L3 SnapshotStore.load：半截 JSON 裸崩 JSONDecodeError，现统一转 SnapshotCorruptError（逐字对齐 L2 0.1.20 口径）；
+  - L1 RuleSet：rules.json 半截裸崩致准入闸永久起不来零留证，现响亮失败（ValueError）＋时戳备份留证，故意不回退默认规则防 fail-open（静默回退即以默认宽松规则顶替核定规则）；
+  - memory_machine.read_events：事件册 JSONL 追加写末行截断即快照/重建/回放全挂且坏行永驻文件，现有效前缀照用、坏行起时戳隔离整个坏文件＋stderr 留痕，原路径由后续追加写重建新文件；
+  - memory_machine 快照装载：load_snapshot 半截快照裸崩致 replay 基准路径挂死、指纹校验防线不可达，现转响亮失败（新增 MemoryArchiveError 带路径上下文）；latest_snapshot_before 遍历遇损坏文件跳过留证继续找更早快照（快照只是 replay 重放基点，更长事件重放重建语义仍正确，指纹校验防线不变）。
+- 复现 4/4 → 0/4；新增回归 4 例，全量 selftest 95/95 全绿。
+
 ## [0.1.24] - 2026-12-06
 
 ### Fixed
