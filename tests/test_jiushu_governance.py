@@ -1563,3 +1563,43 @@ class 装载裸崩同族清零回归(unittest.TestCase):
             self.assertEqual(rp["state"], state)
         finally:
             mm.EVENTS_DIR, mm.SNAPSHOTS_DIR, mm.PACKS_DIR, mm.DB_PATH = old
+
+
+class 账本载入层形状校验回归(unittest.TestCase):
+    """v0.1.26：合法 JSON 但非条目对象数组（{}、null、42、["x"]）载入不裸崩。
+
+    同族：constraint-runtime 0.8.11 载入层非 dict 条目。0.1.21 只隔离
+    「JSON 解析失败」，形状错误照样放行进内存，init 取 len 或首次
+    append 取 [-1]["hash"] 即 TypeError/AttributeError 裸崩。PoC 4/4。
+    """
+
+    SHAPES = {"空对象": {}, "空值": None, "纯数字": 42, "字符串数组": ["x"]}
+
+    def test_四种形状载入不裸崩且隔离留证链从空起步(self):
+        core_mod = importlib.import_module("AxiomGateLite裁决内核")
+        for name, shape in self.SHAPES.items():
+            with self.subTest(shape=name):
+                tmp = tempfile.mkdtemp(prefix="jiushu_shape_")
+                path = os.path.join(tmp, "ledger.json")
+                with open(path, "w", encoding="utf-8") as f:
+                    json.dump(shape, f)
+                led = core_mod.HashLedger(path)  # 不裸崩
+                self.assertTrue(led.corrupt_backup and os.path.exists(led.corrupt_backup),
+                                "形状错误文件必须带时戳备份留证")
+                self.assertTrue(led.status()["corrupt_isolated"])
+                self.assertEqual(led.status()["chain_length"], 1,
+                                 "链从空起步，仅含隔离事实一条")
+                led.append("E1", {"x": 1})  # 首次入账不裸崩
+                self.assertTrue(led.verify()["chain_valid"])
+
+    def test_完好数组载入零噪音(self):
+        core_mod = importlib.import_module("AxiomGateLite裁决内核")
+        tmp = tempfile.mkdtemp(prefix="jiushu_shape_ok_")
+        path = os.path.join(tmp, "ledger.json")
+        led = core_mod.HashLedger(path)
+        led.append("BOOT", {"ok": True})
+        led2 = core_mod.HashLedger(path)  # 重载完好链
+        self.assertIsNone(led2.corrupt_backup, "完好链不得误报损坏")
+        self.assertFalse(led2.status()["corrupt_isolated"])
+        self.assertEqual(led2.status()["chain_length"], 1)
+        self.assertTrue(led2.verify()["chain_valid"])

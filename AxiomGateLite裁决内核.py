@@ -53,7 +53,21 @@ class HashLedger:
             try:
                 with open(path, "r", encoding="utf-8") as f:
                     self._entries = json.load(f)
+                # v0.1.26：载入层形状校验（constraint-runtime 0.8.11 载入层同族
+                # 新形态）——0.1.21 只隔离「JSON 解析失败」，合法 JSON 但非
+                # 「条目对象数组」（如 {}、null、42、["x"]）照样放行进内存，
+                # 随后 init 取 len 或首次 append 取 [-1]["hash"] 即裸崩
+                # （TypeError/AttributeError），PoC 4/4 坐实。形状不符按同款
+                # 损坏隔离处理：带时戳备份留证、链从空起步、事实入链可读。
+                if (not isinstance(self._entries, list)
+                        or any(not isinstance(e, dict) for e in self._entries)):
+                    raise ValueError(
+                        "ledger shape invalid: expected a JSON array of objects, got %s"
+                        % type(self._entries).__name__)
             except (ValueError, OSError) as e:
+                # v0.1.26：隔离前重置内存态——形状校验失败时 _entries 已被赋成
+                # 脏值（{}、null 等），不重置则隔离入链本身即二次裸崩。
+                self._entries = []
                 # v0.1.21 同族漏修清零：0.1.20 只修三闸文件，本副本因「单文件
                 # 可交付」复制散布漏网——半截链装载裸崩（JSONDecodeError）使
                 # 一次中断写坏链文件后内核永久起不来，fail-closed 退化成

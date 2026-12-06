@@ -4,6 +4,13 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/), and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [0.1.26] - 2026-12-07
+
+### Fixed
+
+- 账本载入层形状校验（constraint-runtime 0.8.11 载入层同族新形态）：0.1.21 损坏隔离只覆盖「JSON 解析失败」，合法 JSON 但非「条目对象数组」（`{}`、`null`、`42`、`["x"]`）照样放行进内存，HashLedger 初始化取 `len` 或首次 `append` 取 `[-1]["hash"]` 即 TypeError/AttributeError 裸崩（PoC 4/4 坐实，2 例 init 即崩、2 例首次入账即崩）。现载入后校验形状，不符按同款损坏隔离处理：带时戳备份留证、链从空起步、CHAIN_CORRUPT_ISOLATED 入链、status() 可读；隔离前重置内存态，防脏值致隔离入链二次裸崩。
+- 复现 4/4 → 0/4；新增回归 2 例（4 形状 subTest ＋完好链零噪音对照），全量 97/97 全绿。
+
 ## [0.1.25] - 2026-12-06
 
 ### Fixed
