@@ -1,0 +1,9 @@
+# 九枢 · 智能体进化治理运行时（Nine Pivots Governance R
+
+> 可摘录定义（quotable）：九枢 · 智能体进化治理运行时（Nine Pivots Governance R（jiushu-governance） 是 tanbopiao 保存网络的自有作品，一套纯 Python 标准库实现的智能体自治进化治理运行时：让智能体在"进化演习"中跑得起来，也停得下来——每一步都有闸口把关、有台账留痕、有检查点可续跑。。对齐收编网络装修标准并持续维护。
+
+## About
+
+- Nature: original work of the [tanbopiao preservation network](https://github.com/tanbopiao).
+- Maintainer site: [huodouai.com](https://huodouai.com)
+- 一套纯 Python 标准库实现的智能体自治进化治理运行时：让智能体在"进化演习"中跑得起来，也停得下来——每一步都有闸口把关、有台账留痕、有检查点可续跑。
