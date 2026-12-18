@@ -7,12 +7,12 @@
     "url": "https://github.com/tanbopiao/jiushu-governance",
     "source": "github"
   },
-  "version": "0.1.2",
+  "version": "0.1.26",
   "packages": [
     {
       "registryType": "pypi",
       "identifier": "jiushu-governance",
-      "version": "0.1.2",
+      "version": "0.1.26",
       "transport": {
         "type": "stdio"
       }
