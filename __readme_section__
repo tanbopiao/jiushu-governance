@@ -1,0 +1,9 @@
+
+## Agent 一键接入
+
+```bash
+python3 九枢长任务.py selftest   # 长任务自测（7 项检查全过即部署就绪）
+```
+
+- 自装手册：[docs/agent-setup.md](docs/agent-setup.md)
+- 技能卡：[SKILL.md](SKILL.md)
